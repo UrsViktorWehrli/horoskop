@@ -1,0 +1,3074 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Horoskop-Synthese</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<script>
+// astronomy-engine v2 browser build (inline — no CDN needed)
+// Source: https://github.com/cosinekitty/astronomy (MIT License)
+// Stripped to essential functions: EclipticLongitude, SiderealTime, Body
+var Astronomy=(function(){'use strict';
+const PI2=2*Math.PI,DEG2RAD=Math.PI/180,RAD2DEG=180/Math.PI;
+const J2000=2451545.0,JULIAN_YEAR=365.25,JULIAN_CENTURY=36525;
+function Frac(x){return x-Math.floor(x);}
+function mod360(x){return((x%360)+360)%360;}
+function IAU2000B(tt){
+  const t=tt/36525;
+  const el=mod360(485868.249036+1717915923.2178*t/3600)*DEG2RAD;
+  const elp=mod360(1287104.793048+129596581.0481*t/3600)*DEG2RAD;
+  const f=mod360(335779.526232+1739527262.8478*t/3600)*DEG2RAD;
+  const d=mod360(1072260.703692+1602961601.2090*t/3600)*DEG2RAD;
+  const om=mod360(450160.398036-6962890.5431*t/3600)*DEG2RAD;
+  // Longitude nutation (arcsec)
+  const dp=-17.2064161*Math.sin(om)-1.3170906*Math.sin(2*(f-d+om))-0.2276413*Math.sin(2*(f+om))
+    +0.2074554*Math.sin(2*om)+0.1475877*Math.sin(elp)-0.0516821*Math.sin(elp+2*(f-d+om))
+    +0.0711159*Math.sin(el)+0.0-0.0387298*Math.sin(2*(f+om)-el);
+  // Obliquity nutation (arcsec)
+  const de=9.2052331*Math.cos(om)+0.5730336*Math.cos(2*(f-d+om))+0.0978459*Math.cos(2*(f+om))
+    -0.0897492*Math.cos(2*om)+0.0073871*Math.cos(elp)-0.0051285*Math.cos(elp+2*(f-d+om));
+  return{dpsi:dp/3600,deps:de/3600};
+}
+function MeanObliquity(tt){
+  const t=tt/36525;
+  const p=84381.406+t*(-46.836769+t*(-0.0001831+t*(0.00200340+t*(-0.000000576+t*(-0.0000000434)))));
+  return p/3600;
+}
+function TrueObliquity(tt){
+  const n=IAU2000B(tt);return MeanObliquity(tt)+n.deps;
+}
+function GeoMoon(tt){
+  const t=tt/36525;
+  const D=mod360(297.85036+445267.111480*t-0.0019142*t*t+t*t*t/189474);
+  const M=mod360(357.52772+35999.050340*t-0.0001603*t*t-t*t*t/300000);
+  const Mp=mod360(134.96298+477198.867398*t+0.0086972*t*t+t*t*t/56250);
+  const F=mod360(93.27191+483202.017538*t-0.0036825*t*t+t*t*t/327270);
+  const Om=mod360(125.04452-1934.136261*t+0.0020708*t*t+t*t*t/450000);
+  const Dr=D*DEG2RAD,Mr=M*DEG2RAD,Mpr=Mp*DEG2RAD,Fr=F*DEG2RAD,Omr=Om*DEG2RAD;
+  let L=218.3165+481267.8813*t;
+  L+=6.2888*Math.sin(Mpr)+1.2740*Math.sin(2*Dr-Mpr)+0.6583*Math.sin(2*Dr)
+    +0.2136*Math.sin(2*Mpr)-0.1851*Math.sin(Mr)-0.1143*Math.sin(2*Fr)
+    +0.0588*Math.sin(2*Dr-2*Mpr)+0.0572*Math.sin(2*Dr-Mr-Mpr)
+    +0.0533*Math.sin(2*Dr+Mpr)+0.0459*Math.sin(2*Dr-Mr)
+    +0.0410*Math.sin(Mpr-Mr)+0.0348*Math.sin(Dr)
+    -0.0317*Math.sin(2*Fr+Mr)+0.0276*Math.sin(2*Dr+Mr-Mpr)
+    +0.0223*Math.sin(2*Dr+2*Mpr)-0.0219*Math.sin(2*Dr-Mr+Mpr)
+    +0.0203*Math.sin(2*Dr+2*Fr-Mr);
+  return mod360(L);
+}
+function KeplerSolve(M,e){
+  let E=M*DEG2RAD;
+  for(let i=0;i<30;i++){const dE=(M*DEG2RAD-(E-e*Math.sin(E)))/(1-e*Math.cos(E));E+=dE;if(Math.abs(dE)<1e-10)break;}
+  return E;
+}
+function KeplerLon(M_deg,e){
+  const E=KeplerSolve(M_deg,e);
+  const nu=2*Math.atan2(Math.sqrt(1+e)*Math.sin(E/2),Math.sqrt(1-e)*Math.cos(E/2));
+  return mod360(nu*RAD2DEG);
+}
+function KeplerR(M_deg,a,e){
+  const E=KeplerSolve(M_deg,e);return a*(1-e*Math.cos(E));
+}
+// Earth heliocentric using Meeus Ch.25 (accurate Sun lon)
+function EarthHelio(tt){
+  const t=tt/36525;
+  const L0=mod360(280.46646+36000.76983*t+0.0003032*t*t);
+  const M=mod360(357.52911+35999.05029*t-0.0001537*t*t);
+  const Mr=M*DEG2RAD;
+  const C=(1.914602-0.004817*t-0.000014*t*t)*Math.sin(Mr)
+          +(0.019993-0.000101*t)*Math.sin(2*Mr)+0.000289*Math.sin(3*Mr);
+  const sunLon=mod360(L0+C);
+  const Om=mod360(125.04-1934.136*t);
+  const appSun=mod360(sunLon-0.00569-0.00478*Math.sin(Om*DEG2RAD));
+  // Earth helio lon = sun geo lon + 180
+  const eLon=mod360(appSun+180);
+  // Earth helio distance
+  const e=0.016708634-0.000042037*t;
+  const periE=mod360(102.937348+0.3225*t);
+  const ME=mod360(L0-periE);// approx
+  const rE=KeplerR(ME,1.000001018,e);
+  return{lon:eLon,r:rE,sunLon:appSun};
+}
+// Planetary elements (Meeus Table 31.a) — [L0,L1,peri0,peri1,a,e]
+const ELEMENTS={
+  Mercury:[252.250906,149474.0722491,77.4561195,0.1588,0.38709927,0.20563593],
+  Venus:  [181.979801,58519.2130302,131.563703,0.0048,0.72333566,0.00677323],
+  Mars:   [355.433275,19141.6964746,336.060234,1.8410,1.52366231,0.09341233],
+  Jupiter:[34.351519, 3036.3027748, 14.331,    1.456, 5.20260319,0.04849793],
+  Saturn: [50.077444, 1223.5110686, 93.057037, 0.5764,9.53707032,0.05550825],
+  Uranus: [314.055005,429.8640561,  173.005291,1.4853,19.1891646,0.04629590],
+  Neptune:[304.348665,219.8833092,  48.120276, 1.4264,30.0699690,0.00898809],
+  Pluto:  [238.929,   145.2008,    224.069,    0,     39.4817,   0.24881],
+};
+function OuterGeoLon(name,tt,earthH){
+  const el=ELEMENTS[name];
+  const t=tt/36525;
+  const L=mod360(el[0]+el[1]*t);
+  const peri=mod360(el[2]+el[3]*t);
+  const M=mod360(L-peri);
+  const nu=KeplerLon(M,el[5]);
+  const hLon=mod360(nu+peri);
+  const r=KeplerR(M,el[4],el[5]);
+  const pR=hLon*DEG2RAD,eR=earthH.lon*DEG2RAD;
+  const dx=r*Math.cos(pR)-earthH.r*Math.cos(eR);
+  const dy=r*Math.sin(pR)-earthH.r*Math.sin(eR);
+  return mod360(Math.atan2(dy,dx)*RAD2DEG);
+}
+function InnerGeoLon(name,tt,earthH){
+  const el=ELEMENTS[name];
+  const t=tt/36525;
+  const L=mod360(el[0]+el[1]*t);
+  const peri=mod360(el[2]+el[3]*t);
+  const M=mod360(L-peri);
+  const nu=KeplerLon(M,el[5]);
+  const hLon=mod360(nu+peri);
+  const r=KeplerR(M,el[4],el[5]);
+  const pR=hLon*DEG2RAD,eR=earthH.lon*DEG2RAD;
+  const dx=r*Math.cos(pR)-earthH.r*Math.cos(eR);
+  const dy=r*Math.sin(pR)-earthH.r*Math.sin(eR);
+  return mod360(Math.atan2(dy,dx)*RAD2DEG);
+}
+// GAST (Greenwich Apparent Sidereal Time) in hours
+function SiderealTime(date){
+  const jd=(date instanceof Date)?date.getTime()/86400000+2440587.5:date;
+  const tt=jd-J2000;
+  const t=tt/36525;
+  let theta=280.46061837+360.98564736629*tt+0.000387933*t*t-t*t*t/38710000;
+  theta=mod360(theta);
+  const n=IAU2000B(tt);
+  const eps=TrueObliquity(tt)*DEG2RAD;
+  // Equation of equinoxes
+  const eqEq=n.dpsi*Math.cos(eps)/15; // hours
+  return(theta/15+eqEq+24)%24;
+}
+function EclipticLongitude(body,date){
+  const jd=(date instanceof Date)?date.getTime()/86400000+2440587.5:date;
+  const tt=jd-J2000;
+  const earth=EarthHelio(tt);
+  switch(body){
+    case'Sun': return earth.sunLon;
+    case'Moon': return GeoMoon(tt);
+    case'Mercury': return InnerGeoLon('Mercury',tt,earth);
+    case'Venus': return InnerGeoLon('Venus',tt,earth);
+    case'Mars': return OuterGeoLon('Mars',tt,earth);
+    case'Jupiter': return OuterGeoLon('Jupiter',tt,earth);
+    case'Saturn': return OuterGeoLon('Saturn',tt,earth);
+    case'Uranus': return OuterGeoLon('Uranus',tt,earth);
+    case'Neptune': return OuterGeoLon('Neptune',tt,earth);
+    case'Pluto': return OuterGeoLon('Pluto',tt,earth);
+    default: throw new Error('Unknown body: '+body);
+  }
+}
+const Body={Sun:'Sun',Moon:'Moon',Mercury:'Mercury',Venus:'Venus',Mars:'Mars',Jupiter:'Jupiter',Saturn:'Saturn',Uranus:'Uranus',Neptune:'Neptune',Pluto:'Pluto'};
+return{EclipticLongitude,SiderealTime,Body};
+})();
+
+</script>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;500&family=Jost:wght@300;400;500&family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&display=swap" rel="stylesheet">
+<style>
+:root {
+  --gold:#7EB8E8; --gold-a:rgba(126,184,232,0.15); --gold-dim:#3A6A9A;
+  --ink:#FFFFFF; --ink2:#0A1628; --ink3:#102040;
+  --parchment:#F0F4FA; --parchment2:#D8E4F0; --parchment3:#B8CDE0;
+  --muted:#7A9BBF; --blue:#4A9FD5; --red:#E05555; --green:#4AB87A;
+  --radius:7px;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+body{font-family:'Jost',sans-serif;background:var(--parchment);color:var(--ink);font-weight:300;font-size:15px;}
+
+/* HEADER */
+header{background:#0A1628;padding:1.1rem 1.5rem;border-bottom:1px solid #1E3A5F;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;}
+header h1{font-family:'Cinzel',serif;font-size:1.2rem;font-weight:500;color:var(--gold);letter-spacing:.08em;}
+.hdr-sub{font-family:'Cormorant Garamond',serif;font-style:italic;font-size:.9rem;color:#8AB8D8;margin-top:1px;}
+.hdr-btns{display:flex;gap:6px;flex-wrap:wrap;}
+.btn{font-family:'Jost',sans-serif;font-size:10px;font-weight:400;letter-spacing:.07em;text-transform:uppercase;padding:6px 12px;border-radius:4px;border:1px solid;cursor:pointer;transition:all .2s;}
+.btn-gold{background:transparent;border-color:#2A6090;color:#7EB8E8;}
+.btn-gold:hover{background:#4A9FD5;color:#FFFFFF;}
+.btn-ghost{background:transparent;border-color:#2A5070;color:#5A8FAF;}
+.btn-ghost:hover{border-color:#4A9FD5;color:#7EB8E8;}
+.btn-sm{font-size:10px;padding:4px 9px;}
+
+/* LAYOUT */
+main{display:flex;min-height:calc(100vh - 54px);}
+@media(max-width:860px){main{flex-direction:column;} .left{width:100%;} }
+
+/* LEFT */
+.left{background:#0D1E35;border-right:none;overflow-y:auto;display:flex;flex-direction:column;width:360px;flex-shrink:0;min-width:220px;}
+
+/* TABS */
+.tabs{display:flex;border-bottom:1px solid #1E3A5F;}
+.tab{flex:1;padding:9px 4px;text-align:center;font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:#5A7A9A;cursor:pointer;border-bottom:2px solid transparent;transition:all .2s;font-weight:400;}
+.tab.active{color:#7EB8E8;border-bottom-color:#7EB8E8;}
+.tab-body{padding:1.1rem;flex:1;overflow-y:auto;}
+.tab-pane{display:none;} .tab-pane.active{display:block;}
+
+/* SECTION */
+.sec{margin-bottom:1.4rem;}
+.sec-lbl{font-family:'Cinzel',serif;font-size:10px;font-weight:500;letter-spacing:.12em;text-transform:uppercase;color:#5A8FBF;margin-bottom:.6rem;padding-bottom:.35rem;border-bottom:1px solid #1E3A5F;}
+
+/* INPUTS */
+.ig{margin-bottom:8px;}
+.ig label{display:block;font-size:11px;color:#7AAACF;margin-bottom:2px;letter-spacing:.03em;}
+.ig input,.ig select{width:100%;background:#071020;border:1px solid #1E3A5F;border-radius:4px;color:#E0EFFF;padding:6px 8px;font-family:'Jost',sans-serif;font-size:13px;font-weight:300;}
+.ig input:focus,.ig select:focus{outline:none;border-color:#4A9FD5;}
+.ig input.retro-on{border-color:#8B3A3A;color:#C97070;}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:6px;}
+.row3{display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px;}
+
+/* PLANET ROWS */
+.planet-entry{background:#071020;border:1px solid #1E3A5F;border-radius:5px;padding:8px;margin-bottom:6px;}
+.pe-header{display:flex;align-items:center;gap:6px;margin-bottom:6px;}
+.pe-sym{font-size:1.1rem;width:22px;text-align:center;color:#7EB8E8;}
+.pe-name{font-size:13px;color:#D0E8FF;flex:1;}
+.retro-btn{font-size:10px;padding:2px 7px;border-radius:3px;border:1px solid #2A5070;background:transparent;color:#5A8FAF;cursor:pointer;letter-spacing:.05em;transition:all .15s;}
+.retro-btn.on{border-color:#8B3A3A;color:#C97070;background:rgba(139,58,58,0.1);}
+.pe-body{display:grid;grid-template-columns:2fr 1.2fr 1fr;gap:5px;}
+.pe-body label{font-size:10px;color:#5A7A9A;display:block;margin-bottom:2px;}
+.pe-body select,.pe-body input{width:100%;background:#071020;border:1px solid #1A3555;border-radius:3px;color:#D0E8FF;padding:4px 5px;font-size:12px;font-family:'Jost',sans-serif;}
+.dig-badge{margin-top:4px;font-size:10px;padding:2px 7px;border-radius:3px;display:inline-block;letter-spacing:.04em;}
+.dig-domizil{background:rgba(58,107,74,0.25);color:#7EC99A;}
+.dig-exaltation{background:rgba(201,168,76,0.2);color:#C9A84C;}
+.dig-exil{background:rgba(139,58,58,0.2);color:#C97070;}
+.dig-fall{background:rgba(139,58,58,0.35);color:#E05050;}
+.dig-peregrin{background:rgba(80,80,80,0.2);color:#888;}
+.dig-neutral{background:rgba(80,80,80,0.1);color:#666;}
+
+/* ASPECT ENTRIES */
+.asp-entry{display:grid;grid-template-columns:1fr 1fr 1fr 1fr auto;gap:4px;align-items:end;margin-bottom:5px;}
+.asp-entry label{font-size:10px;color:#5A7A9A;display:block;margin-bottom:2px;}
+.asp-entry select,.asp-entry input{width:100%;background:#071020;border:1px solid #1A3555;border-radius:3px;color:#D0E8FF;padding:4px 5px;font-size:12px;font-family:'Jost',sans-serif;}
+.asp-del{background:transparent;border:1px solid #333;border-radius:3px;color:#555;cursor:pointer;padding:4px 7px;font-size:12px;transition:all .15s;}
+.asp-del:hover{border-color:#8B3A3A;color:#C97070;}
+.add-btn{width:100%;padding:6px;background:transparent;border:1px dashed #1E4A70;border-radius:4px;color:#5A8FAF;cursor:pointer;font-size:12px;font-family:'Jost',sans-serif;transition:all .2s;margin-top:4px;}
+.add-btn:hover{border-color:#4A9FD5;color:#7EB8E8;}
+
+/* SLIDERS */
+.sl-row{display:flex;align-items:center;gap:6px;margin-bottom:4px;}
+.sl-lbl{font-size:12px;color:#A0C4E0;width:96px;flex-shrink:0;}
+.sl-row input[type=range]{flex:1;-webkit-appearance:none;height:3px;background:#1A3555;border-radius:2px;outline:none;}
+.sl-row input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;background:#7EB8E8;cursor:pointer;}
+.sl-val{font-size:12px;color:#7EB8E8;width:22px;text-align:right;}
+
+/* TOGGLES */
+.tog-grid{display:flex;flex-wrap:wrap;gap:4px;}
+.tog{font-size:11px;padding:4px 9px;border-radius:4px;border:1px solid #1E3A5F;background:transparent;color:#5A7A9A;cursor:pointer;transition:all .15s;user-select:none;}
+.tog.on{border-color:#3A7FBF;color:#7EB8E8;background:rgba(74,159,213,0.12);}
+.tog input{display:none;}
+
+/* RIGHT */
+.right{background:#E8F0F8;padding:1.25rem;overflow-y:auto;flex:1;}
+
+/* PERSON BADGE */
+.p-badge{background:#FFFFFF;border:1px solid #B8CDE0;border-radius:var(--radius);padding:.75rem 1rem;margin-bottom:1rem;display:flex;align-items:center;gap:10px;box-shadow:0 2px 6px rgba(10,30,60,.08);}
+.p-badge .sym{font-size:1.4rem;color:var(--gold);}
+.p-badge .pname{font-family:'Cormorant Garamond',serif;font-size:1.2rem;font-weight:500;color:#0A1E3A;}
+.p-badge .pmeta{font-size:12px;color:#4A7FAA;margin-top:1px;}
+
+/* CARDS */
+.card{background:#FFFFFF;border:1px solid #B8CDE0;border-radius:var(--radius);padding:1rem;box-shadow:0 2px 6px rgba(10,30,60,.08);margin-bottom:1rem;}
+.card h3{font-family:'Cinzel',serif;font-size:10px;font-weight:500;letter-spacing:.1em;text-transform:uppercase;color:#3A6A9A;margin-bottom:.75rem;}
+
+/* SCORE */
+.sc-row{display:flex;align-items:center;gap:6px;padding:3px 0;border-bottom:1px solid var(--parchment2);}
+.sc-row:last-child{border-bottom:none;}
+.sc-rank{font-size:11px;color:#7AAACF;width:16px;}
+.sc-name{font-size:13px;width:90px;flex-shrink:0;color:#1A3A5A;}
+.sc-bg{flex:1;height:5px;background:#D0E4F0;border-radius:2px;overflow:hidden;}
+.sc-bar{height:5px;border-radius:2px;background:#4A9FD5;transition:width .3s;}
+.sc-num{font-size:12px;width:34px;text-align:right;color:#4A7FAA;}
+
+/* CHARTS GRID */
+.cg3{display:grid;grid-template-columns:repeat(3,1fr);gap:.85rem;margin-bottom:.85rem;}
+.cg2{display:grid;grid-template-columns:1fr 1fr;gap:.85rem;}
+@media(max-width:1050px){.cg3{grid-template-columns:1fr 1fr;}}
+@media(max-width:680px){.cg3,.cg2{grid-template-columns:1fr;}}
+
+/* CALC STATUS */
+.calc-info{font-size:11px;color:#7AAACF;margin-top:6px;padding:5px 8px;background:#071020;border-radius:4px;border:1px solid #1E3A5F;}
+.geo-result{font-size:12px;padding:5px 8px;background:#071020;border:1px solid #1E3A5F;border-radius:4px;cursor:pointer;color:#A0C8E8;margin-bottom:3px;transition:all .15s;line-height:1.4;}
+.geo-result:hover{border-color:var(--gold-dim);color:var(--gold);}
+.geo-result .geo-coords{font-size:11px;color:#4A7FAA;margin-top:1px;}
+
+
+/* TRANSIT OVERLAY in radix */
+.tog-row { display:flex; gap:6px; flex-wrap:wrap; margin-top:5px; }
+/* RESIZER */
+.resizer{width:5px;background:#1A3050;cursor:col-resize;flex-shrink:0;transition:background .15s;position:relative;z-index:10;}
+.resizer:hover,.resizer.dragging{background:#4A9FD5;}
+.resizer::after{content:'';position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);height:40px;width:3px;border-left:1px solid #3A6A9A;border-right:1px solid #3A6A9A;}
+
+/* CHART MODAL */
+.chart-modal{display:none;position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(0,0,0,0.75);z-index:2000;align-items:center;justify-content:center;}
+.chart-modal.open{display:flex;}
+.chart-modal-inner{background:white;border-radius:12px;padding:1.5rem;width:96vw;max-width:1200px;height:95vh;display:flex;flex-direction:column;position:relative;}
+.chart-modal-inner h3{font-family:'Cinzel',serif;font-size:12px;font-weight:500;letter-spacing:.1em;text-transform:uppercase;color:#3A6A9A;margin-bottom:1rem;}
+.chart-modal-inner .chart-wrap{flex:1;position:relative;}
+.chart-modal-close{position:absolute;top:1rem;right:1rem;background:transparent;border:1px solid #ccc;border-radius:4px;width:28px;height:28px;cursor:pointer;font-size:16px;color:#666;display:flex;align-items:center;justify-content:center;}
+.chart-modal-close:hover{background:#f0f0f0;}
+.expand-btn{position:absolute;top:8px;right:8px;background:transparent;border:1px solid #ccc;border-radius:4px;width:24px;height:24px;cursor:pointer;font-size:13px;color:#888;display:flex;align-items:center;justify-content:center;z-index:10;}
+.expand-btn:hover{background:#e8f0f8;color:#3A6A9A;border-color:#3A6A9A;}
+/* SAVED HOROSCOPES */
+.saved-overlay{display:none;position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(0,0,0,0.5);z-index:999;}
+.saved-overlay.open{display:flex;align-items:flex-start;justify-content:flex-end;}
+.saved-panel{width:340px;height:100vh;background:#0A1628;border-left:1px solid #1E3A5F;display:flex;flex-direction:column;box-shadow:-4px 0 20px rgba(0,0,0,.4);overflow:hidden;}
+.saved-header{padding:1rem 1.1rem .75rem;border-bottom:1px solid #1E3A5F;display:flex;align-items:center;justify-content:space-between;}
+.saved-header h2{font-family:'Cinzel',serif;font-size:13px;font-weight:500;color:#7EB8E8;letter-spacing:.08em;}
+.saved-close{background:transparent;border:none;color:#5A7A9A;font-size:18px;cursor:pointer;padding:0 4px;line-height:1;}
+.saved-close:hover{color:#7EB8E8;}
+.saved-list{flex:1;overflow-y:auto;padding:.75rem;}
+.saved-empty{font-size:12px;color:#3A5A7A;text-align:center;padding:2rem 1rem;font-style:italic;}
+.saved-item{background:#0D1E35;border:1px solid #1E3A5F;border-radius:6px;padding:.7rem .85rem;margin-bottom:.6rem;cursor:pointer;transition:all .2s;}
+.saved-item:hover{border-color:#4A9FD5;background:#102840;}
+.saved-item .si-name{font-size:13px;color:#D0E8FF;font-weight:400;margin-bottom:2px;}
+.saved-item .si-meta{font-size:11px;color:#4A7FAA;}
+.saved-item .si-actions{display:flex;gap:5px;margin-top:6px;}
+.si-btn{font-size:10px;padding:3px 8px;border-radius:3px;border:1px solid #1E3A5F;background:transparent;cursor:pointer;transition:all .15s;letter-spacing:.04em;}
+.si-load{color:#7EB8E8;border-color:#2A5070;}.si-load:hover{background:#4A9FD5;color:#fff;border-color:#4A9FD5;}
+.si-del{color:#E05555;border-color:#3A1A1A;}.si-del:hover{background:#E05555;color:#fff;border-color:#E05555;}
+.saved-footer{padding:.75rem 1.1rem;border-top:1px solid #1E3A5F;}
+.save-trigger{position:fixed;bottom:1.5rem;right:1.5rem;width:48px;height:48px;border-radius:50%;background:#0D1E35;border:2px solid #2A6090;color:#7EB8E8;font-size:20px;cursor:pointer;z-index:999;box-shadow:0 4px 16px rgba(0,0,0,.4);transition:all .2s;display:flex;align-items:center;justify-content:center;}
+.save-trigger:hover{background:#4A9FD5;color:#fff;border-color:#4A9FD5;transform:scale(1.08);}
+.notif{position:fixed;bottom:5rem;right:1.5rem;background:#0D3A5A;border:1px solid #4A9FD5;color:#D0E8FF;font-size:12px;padding:8px 14px;border-radius:6px;z-index:1001;opacity:0;transition:opacity .3s;pointer-events:none;}
+.notif.show{opacity:1;}
+
+.transit-row{display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:0.5px solid #1E3A5F;}
+.transit-row:last-child{border-bottom:none;}
+.tr-planets{font-size:13px;color:#D0E8FF;width:130px;flex-shrink:0;}
+.tr-asp{font-size:11px;width:80px;color:#7EB8E8;}
+.tr-orb{font-size:11px;width:40px;text-align:right;color:#4A7FAA;}
+.tr-bar-bg{flex:1;height:4px;background:#0A1628;border-radius:2px;overflow:hidden;}
+.tr-bar{height:4px;border-radius:2px;transition:width .3s;}
+.tr-exact{font-size:10px;color:#4AB87A;width:60px;text-align:right;}
+.tr-section{font-size:10px;font-weight:500;letter-spacing:.08em;text-transform:uppercase;color:#3A6A9A;padding:8px 0 4px;margin-top:4px;border-top:0.5px solid #1E3A5F;}
+.timeline-item{display:flex;align-items:baseline;gap:8px;padding:3px 0;font-size:11px;border-bottom:0.5px solid #0D1E35;}
+.tl-date{color:#5A8FAF;width:80px;flex-shrink:0;}
+.tl-event{color:#D0E8FF;flex:1;}
+.tl-orb{color:#4A7FAA;width:36px;text-align:right;}
+@media print{
+  /* Remove scroll restrictions for print */
+  #transitList, #transitTableRight, #timelinePanel,
+  .right, #transitPanel, #rightPanel,
+  .saved-list { 
+    max-height: none !important; 
+    overflow: visible !important; 
+    height: auto !important;
+  }
+  /* Each card can expand freely */
+  #transitPanel .card { break-inside: avoid; }
+  /* Allow page breaks between card rows */
+  #transitPanel > div { break-inside: auto; }
+}
+@media print{
+  /* Transit print mode */
+  body.print-transit .left { display:none!important; }
+  body.print-transit #rightPanel { display:none!important; }
+  body.print-transit #transitPanel {
+    display:block!important;
+    flex:1!important;
+    padding:8mm!important;
+    background:white!important;
+  }
+  body.print-transit #transitPanel > div {
+    display:grid!important;
+    grid-template-columns:1fr 1fr!important;
+    gap:5mm!important;
+    break-inside:auto!important;
+  }
+  body.print-transit #transitPanel .card {
+    break-inside:avoid;
+    box-shadow:none!important;
+    border:1px solid #aaa!important;
+  }
+  body.print-transit .hdr-btns,
+  body.print-transit .save-trigger,
+  body.print-transit .saved-overlay { display:none!important; }
+  @page { size:A4 landscape; margin:10mm; }
+}
+@media print{
+  .left,.hdr-btns,.save-trigger,.notif,.saved-overlay{display:none!important;}
+  html,body{margin:0;padding:0;background:white!important;}
+  main{display:block!important;}
+  .right{padding:12mm 10mm!important;background:white!important;width:100%!important;}
+  header{background:#0A1628!important;-webkit-print-color-adjust:exact;print-color-adjust:exact;padding:8mm 10mm!important;}
+  .p-badge{background:#f0f4fa!important;border:1px solid #aac!important;-webkit-print-color-adjust:exact;print-color-adjust:exact;margin-bottom:6mm!important;break-inside:avoid;}
+  .score-card{break-inside:avoid;margin-bottom:6mm!important;width:100%!important;}
+  .cg3{display:grid!important;grid-template-columns:1fr 1fr 1fr!important;gap:5mm!important;margin-bottom:5mm!important;break-inside:avoid;}
+  .cg2{display:grid!important;grid-template-columns:1fr 1fr!important;gap:5mm!important;break-inside:avoid;}
+  .card{box-shadow:none!important;border:1px solid #aac!important;background:white!important;break-inside:avoid;padding:4mm!important;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+  .card canvas{max-width:100%!important;height:auto!important;}
+  .cg3 .card > div[style]{height:160px!important;}
+  .cg2 .card > div[style]{height:200px!important;}
+  *{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
+  @page{size:A4 landscape;margin:10mm;}
+}
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>✦ Horoskop-Synthese</h1>
+    <div class="hdr-sub">Astrologische Dominanz-Analyse · Urs Viktor Wehrli <span style="font-family:'Jost',sans-serif;font-style:normal;font-size:.75rem;color:#3A6A9A;margin-left:4px;">(v5.0)</span></div>
+  </div>
+  <div class="hdr-btns">
+    <button class="btn btn-gold" onclick="printCurrentView()">⎙ Drucken / PDF</button>
+    <button class="btn btn-gold" onclick="saveCurrentChart()" title="Aktuelles Horoskop speichern">💾 Speichern</button>
+    <button class="btn btn-ghost" onclick="toggleSavedPanel()" title="Gespeicherte Horoskope">📂 Meine Horoskope</button>
+  </div>
+</header>
+
+<main>
+<!-- ═══ LEFT ═══ -->
+<div class="left">
+  <div class="tabs">
+    <div class="tab active" onclick="switchTab('eingabe')">Dateneingabe</div>
+    <div class="tab" onclick="switchTab('gewichte')">Gewichte</div>
+    <div class="tab" onclick="switchTab('faktoren')">Faktoren</div>
+    <div class="tab" onclick="switchTab('transite')">Transite</div>
+    <div class="tab" onclick="switchTab('horoskop')">Horoskop</div>
+  </div>
+
+  <!-- TAB: EINGABE -->
+  <div class="tab-body">
+  <div class="tab-pane active" id="tab-eingabe">
+
+    <div class="sec">
+      <div class="sec-lbl">Person</div>
+      <div class="ig"><label>Name</label><input type="text" id="pName" value=""></div>
+      <div class="row2">
+        <div class="ig"><label>Geburtsdatum</label><input type="text" id="pDate" placeholder="TT.MM.JJJJ"></div>
+        <div class="ig"><label>Uhrzeit</label><input type="text" id="pTime" placeholder="HH:MM"></div>
+      </div>
+      <div class="row2">
+        <div class="ig"><label>Zeitzone (Stunden)</label>
+          <select id="pTZ">
+            <option value="auto">Auto (Schweiz)</option>
+            <option value="-12">UTC-12</option><option value="-11">UTC-11</option>
+            <option value="-10">UTC-10</option><option value="-9">UTC-9</option>
+            <option value="-8">UTC-8 (PST)</option><option value="-7">UTC-7 (MST)</option>
+            <option value="-6">UTC-6 (CST)</option><option value="-5">UTC-5 (EST)</option>
+            <option value="-4">UTC-4</option><option value="-3">UTC-3</option>
+            <option value="-2">UTC-2</option><option value="-1">UTC-1</option>
+            <option value="0">UTC+0 (GMT)</option>
+            <option value="1" selected>UTC+1 (MEZ)</option>
+            <option value="2">UTC+2 (MESZ/EET)</option>
+            <option value="3">UTC+3 (MSK)</option>
+            <option value="4">UTC+4</option><option value="5">UTC+5</option>
+            <option value="5.5">UTC+5:30 (IST)</option>
+            <option value="6">UTC+6</option><option value="7">UTC+7</option>
+            <option value="8">UTC+8 (CST)</option><option value="9">UTC+9 (JST)</option>
+            <option value="10">UTC+10 (AEST)</option><option value="11">UTC+11</option>
+            <option value="12">UTC+12</option>
+          </select>
+        </div>
+        <div class="ig"><label>Sommerzeit?</label>
+          <select id="pDST">
+            <option value="0">Nein / Auto</option>
+            <option value="1">+1h (Sommerzeit)</option>
+          </select>
+        </div>
+      </div>
+      <div class="ig">
+        <label>Geburtsort</label>
+        <div style="display:flex;gap:5px;">
+          <input type="text" id="pPlace" placeholder="Stadt, Land" style="flex:1;" onkeydown="if(event.key==='Enter')geoSearch()">
+          <button class="btn btn-gold btn-sm" onclick="geoSearch()" id="geoBtn" style="white-space:nowrap;">🔍 Suchen</button>
+        </div>
+        <div id="geoResults" style="margin-top:4px;"></div>
+        <div id="geoStatus" style="font-size:10px;color:#666;margin-top:3px;"></div>
+      </div>
+      <div class="row2">
+        <div class="ig"><label>Breite (Lat)</label><input type="text" id="pLat" placeholder="z.B. 47.3925" oninput="updateBadge()"></div>
+        <div class="ig"><label>Länge (Lon)</label><input type="text" id="pLon" placeholder="z.B. 8.0444" oninput="updateBadge()"></div>
+      </div>
+      <div class="row2">
+        <div class="ig"><label>Horoskoptyp</label>
+          <select id="pType"><option>Radix</option><option>Progressionen</option><option>Solarhoroskop</option><option>Mondhoroskop</option></select>
+        </div>
+        <div class="ig"><label>Haussystem</label>
+          <select id="pHouse"><option>Placidus</option><option>Koch</option><option>Ganzhäuser</option><option>Campanus</option></select>
+        </div>
+      </div>
+      <button class="btn btn-gold btn-sm" style="width:100%;margin-top:4px;" onclick="updateBadge()">Aktualisieren</button>
+      <button class="btn btn-gold btn-sm" style="width:100%;margin-top:6px;font-size:11px;letter-spacing:.05em;" onclick="calcFromEphemeris()" id="ephBtn">✦ Planetenpos. automatisch berechnen</button>
+      <div id="ephStatus" style="font-size:10px;color:#666;margin-top:4px;min-height:14px;"></div>
+    </div>
+    <div class="sec">
+      <div class="sec-lbl">Planeten · Zeichen · Grad · Haus</div>
+      <div id="planet-entries"></div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-lbl">
+        Aspekte
+        <span style="font-size:9px;color:#3A6A9A;font-family:'Jost',sans-serif;text-transform:none;letter-spacing:0;float:right;margin-top:1px;">werden automatisch berechnet</span>
+      </div>
+      <div class="calc-info" id="calc-info">Aspekte werden automatisch aus den Planetenpositionen berechnet.</div>
+      <div id="asp-entries" style="margin-top:8px;"></div>
+      <button class="add-btn" onclick="addAspect()">+ Aspekt hinzufügen</button>
+    </div>
+
+  </div>
+
+  <!-- TAB: GEWICHTE -->
+  <div class="tab-pane" id="tab-gewichte">
+    <div class="sec">
+      <div class="sec-lbl">Planetengewicht
+        <button class="btn btn-ghost btn-sm" onclick="resetSettings()" style="float:right;font-size:9px;padding:2px 7px;margin-top:-2px;">↺ Reset</button>
+      </div>
+      <div id="psliders"></div>
+    </div>
+    <div class="sec">
+      <div class="sec-lbl">Aspektgewicht</div>
+      <div id="asliders"></div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-lbl">Würden-Boni</div>
+      <div id="dignitySliders"></div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-lbl">Haus-Stärke</div>
+      <div id="houseSliders"></div>
+    </div>
+
+    <div class="sec">
+      <div class="sec-lbl">Weitere Faktoren</div>
+      <div id="otherSliders"></div>
+    </div>
+  </div>
+
+  <!-- TAB: FAKTOREN -->
+  <div class="tab-pane" id="tab-faktoren">
+    <div class="sec">
+      <div class="sec-lbl">Faktoren ein/ausschalten</div>
+      <div class="tog-grid" id="toggles">
+        <label class="tog on"><input type="checkbox" checked data-key="planetW">Planetengew.</label>
+        <label class="tog on"><input type="checkbox" checked data-key="aspectW">Aspekte</label>
+        <label class="tog on"><input type="checkbox" checked data-key="dignity">Würden</label>
+        <label class="tog on"><input type="checkbox" checked data-key="houseStr">Haus-Stärke</label>
+        <label class="tog on"><input type="checkbox" checked data-key="retro">Retrograd</label>
+        <label class="tog on"><input type="checkbox" checked data-key="ruler">Haushüter</label>
+        <label class="tog on"><input type="checkbox" checked data-key="nodes">Mondknoten</label>
+        <label class="tog on"><input type="checkbox" checked data-key="lilith">Lilith</label>
+        <label class="tog on"><input type="checkbox" checked data-key="acmc">AC / MC</label>
+      </div>
+    </div>
+    <div class="sec">
+      <div class="sec-lbl">Würden (auto-berechnet)</div>
+      <div id="dignity-display"></div>
+    </div>
+    <div class="sec">
+      <div class="sec-lbl">Haus-Stärke</div>
+      <div style="font-size:11px;color:#777;line-height:1.8;">
+        <div style="display:flex;gap:8px;"><span style="color:var(--gold);width:70px;">Angular</span><span>Haus 1,4,7,10 → +2</span></div>
+        <div style="display:flex;gap:8px;"><span style="color:#aaa;width:70px;">Succedent</span><span>Haus 2,5,8,11 → +1</span></div>
+        <div style="display:flex;gap:8px;"><span style="color:#666;width:70px;">Cadent</span><span>Haus 3,6,9,12 → +0</span></div>
+      </div>
+    </div>
+    <div class="sec">
+      <div class="sec-lbl">Retrograd-Malus</div>
+      <div style="font-size:11px;color:#777;">Retrograde Planeten erhalten −1.5 Punkte.</div>
+    </div>
+  </div><!-- end tab-faktoren -->
+
+  <!-- TAB: TRANSITE -->
+  <div class="tab-pane" id="tab-transite">
+    <div class="sec">
+      <div class="sec-lbl">Transit-Datum</div>
+      <div class="row2">
+        <div class="ig"><label>Datum</label><input type="text" id="tDate" placeholder="TT.MM.JJJJ"></div>
+        <div class="ig"><label>Uhrzeit</label><input type="text" id="tTime" placeholder="HH:MM" value="12:00"></div>
+      </div>
+      <div class="row2">
+        <div class="ig"><label>Zeitzone</label>
+          <select id="tTZ">
+            <option value="1" selected>UTC+1 (MEZ)</option>
+            <option value="2">UTC+2 (MESZ)</option>
+            <option value="0">UTC+0</option>
+            <option value="-5">UTC-5 (EST)</option>
+            <option value="-8">UTC-8 (PST)</option>
+            <option value="3">UTC+3</option>
+          </select>
+        </div>
+        <div class="ig"><label>Zeitraum</label>
+          <select id="tRange">
+            <option value="0">Nur dieses Datum</option>
+            <option value="30">+30 Tage</option>
+            <option value="90">+90 Tage</option>
+            <option value="180">+180 Tage</option>
+          </select>
+        </div>
+      </div>
+      <button class="btn btn-gold btn-sm" style="width:100%;margin-top:6px;" onclick="calcTransits()">✦ Transite berechnen</button>
+      <div id="transitStatus" style="font-size:11px;color:#5A8FAF;margin-top:5px;min-height:14px;"></div>
+    </div>
+  </div><!-- end tab-transite -->
+
+  <!-- TAB: HOROSKOP -->
+  <div class="tab-pane" id="tab-horoskop">
+    <div class="sec">
+      <div class="sec-lbl">Horoskop-Zeichnung</div>
+      <div style="font-size:12px;color:#7AAACF;line-height:1.7;">
+        Radix-Horoskop wird automatisch aus den eingegebenen Planetenpositionen gezeichnet.
+      </div>
+      <div style="margin-top:1rem;">
+        <div class="sec-lbl">Anzeige</div>
+        <label class="tog on" id="togAspLines"><input type="checkbox" checked id="chkAspLines" onchange="this.closest('.tog').classList.toggle('on',this.checked);drawRadixWithTransits()"> Aspektlinien</label>
+        <label class="tog on" id="togPlanetNames" style="margin-top:5px;"><input type="checkbox" checked id="chkPlanetNames" onchange="this.closest('.tog').classList.toggle('on',this.checked);drawRadixWithTransits()"> Planeten-Namen</label>
+        <label class="tog on" id="togHouseNr" style="margin-top:5px;"><input type="checkbox" checked id="chkHouseNr" onchange="this.closest('.tog').classList.toggle('on',this.checked);drawRadixWithTransits()"> Haus-Nummern</label>
+      </div>
+      <div style="margin-top:1rem;">
+        <div class="sec-lbl">Aspekte im Rad</div>
+        <label class="tog on" id="togNatalAsp"><input type="checkbox" id="chkNatalAsp" checked onchange="this.closest('.tog').classList.toggle('on',this.checked);document.getElementById('chkAspLines').checked=this.checked;drawRadixWithTransits()"> Natal-Aspekte</label>
+        <label class="tog" id="togTransitAsp" style="margin-top:5px;"><input type="checkbox" id="chkTransitAsp" onchange="this.closest('.tog').classList.toggle('on',this.checked);drawRadixWithTransits()"> Transit↔Radix Aspekte</label>
+      </div>
+      <div style="margin-top:1rem;">
+        <div class="sec-lbl">Transite einblenden</div>
+        <label class="tog" id="togTransitOverlay"><input type="checkbox" id="chkTransitOverlay" onchange="this.closest('.tog').classList.toggle('on',this.checked);drawRadixWithTransits()"> Transite im Rad</label>
+        <label class="tog" id="togTransitList" style="margin-top:5px;"><input type="checkbox" id="chkTransitList" onchange="this.closest('.tog').classList.toggle('on',this.checked);drawRadixWithTransits()"> Transitleiste</label>
+        <div id="transitDateInfo" style="font-size:10px;color:#3A6A9A;margin-top:5px;"></div>
+      </div>
+      <button class="btn btn-gold btn-sm" style="width:100%;margin-top:1rem;" onclick="drawRadixWithTransits()">↺ Neu zeichnen</button>
+      <button class="btn btn-ghost btn-sm" style="width:100%;margin-top:6px;" onclick="exportRadixSVG()">↓ SVG exportieren</button>
+    </div>
+  </div><!-- end tab-horoskop -->
+  </div><!-- end tab-body -->
+</div><!-- end left -->
+
+<!-- RESIZER -->
+<div class="resizer" id="panelResizer" title="Ziehen zum Verbreitern"></div>
+
+<!-- ═══ RIGHT ═══ -->
+<div class="right" id="rightPanel">
+  <div class="p-badge">
+    <div class="sym">✦</div>
+    <div>
+      <div class="pname" id="displayName" style="font-family:'Cormorant Garamond',serif;font-size:1.1rem;font-weight:500;">— Kein Horoskop geladen —</div>
+      <div class="pmeta" id="displayMeta" style="font-size:10px;color:var(--muted);margin-top:1px;">Bitte Daten eingeben und aktualisieren</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Gesamt-Score · Planetendominanz</h3>
+    <div id="scorelist"></div>
+  </div>
+
+  <div class="cg3">
+    <div class="card" style="position:relative;"><h3>Spinnendiagramm</h3><button class="expand-btn" onclick="expandChart('radar','Spinnendiagramm')" title="Vergrössern">⛶</button><div style="position:relative;height:230px;"><canvas id="radar"></canvas></div></div>
+    <div class="card" style="position:relative;"><h3>Elemente</h3><button class="expand-btn" onclick="expandChart('elemChart','Elemente')" title="Vergrössern">⛶</button><div style="position:relative;height:230px;"><canvas id="elemChart"></canvas></div></div>
+    <div class="card" style="position:relative;"><h3>Kreuze</h3><button class="expand-btn" onclick="expandChart('kreuzChart','Kreuze')" title="Vergrössern">⛶</button><div style="position:relative;height:230px;"><canvas id="kreuzChart"></canvas></div></div>
+  </div>
+
+  <div class="cg2">
+    <div class="card" style="position:relative;"><h3>Balkendiagramm</h3><button class="expand-btn" onclick="expandChart('barChart','Balkendiagramm')" title="Vergrössern">⛶</button><div style="position:relative;height:260px;"><canvas id="barChart"></canvas></div></div>
+    <div class="card" style="position:relative;"><h3>Faktoren-Aufschlüsselung</h3><button class="expand-btn" onclick="expandChart('stackBar','Faktoren-Aufschlüsselung')" title="Vergrössern">⛶</button><div style="position:relative;height:260px;"><canvas id="stackBar"></canvas></div></div>
+  </div>
+
+</div>
+
+  <!-- TRANSIT PANEL — sibling of .right, same position -->
+  <div id="transitPanel" style="display:none;background:#E8F0F8;padding:1.25rem;overflow-y:auto;flex:1;min-height:calc(100vh - 54px);">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:1rem;">
+      <div style="font-family:'Cinzel',serif;font-size:11px;font-weight:500;letter-spacing:.08em;color:#3A6A9A;text-transform:uppercase;" id="transitTitle">Transite</div>
+      <button class="btn btn-gold btn-sm" onclick="printTransits()" style="font-size:11px;">⎙ Drucken / PDF</button>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;margin-bottom:1rem;">
+      <div class="card" style="position:relative;">
+        <h3>Spinnendiagramm · Radix &amp; Transite</h3>
+        <button class="expand-btn" onclick="expandChart('transitRadar','Spinnendiagramm · Radix &amp; Transite')" title="Vergrössern">⛶</button>
+        <div style="position:relative;height:280px;"><canvas id="transitRadar"></canvas></div>
+        <div id="transitRadarLegend"></div>
+      </div>
+      <div class="card">
+        <h3>Aktive Transite · Stärke</h3>
+        <div id="transitList" style="font-size:12px;color:#1A3A5A;max-height:280px;overflow-y:auto;">Noch nicht berechnet.</div>
+      </div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:1rem;">
+      <div class="card">
+        <h3>Transittabelle · nach Planet</h3>
+        <div id="transitTableRight" style="font-size:12px;color:#1A3A5A;max-height:280px;overflow-y:auto;">—</div>
+      </div>
+      <div class="card">
+        <h3>Zeitstrahl</h3>
+        <div id="timelinePanel" style="font-size:12px;color:#1A3A5A;max-height:280px;overflow-y:auto;">—</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- HOROSKOP PANEL -->
+  <div id="horoskopPanel" style="display:none;flex:1;background:#E8F0F8;padding:1.25rem;overflow-y:auto;align-items:center;justify-content:center;">
+    <div class="card" style="max-width:680px;margin:0 auto;position:relative;">
+      <h3>Radix-Horoskop</h3>
+      <button class="expand-btn" onclick="expandRadix()" title="Vergrössern">⛶</button>
+      <button class="btn btn-gold btn-sm" onclick="printRadix()" style="position:absolute;top:8px;right:36px;font-size:10px;z-index:10;">⎙ Drucken</button>
+      <div id="radixSvgContainer" style="width:100%;"></div>
+    </div>
+    <!-- Transit list below radix -->
+    <div id="radixTransitList" style="display:none;margin-top:1rem;">
+      <div class="card">
+        <h3>Aktive Transite</h3>
+        <div id="radixTransitListContent" style="font-size:12px;color:#1A3A5A;max-height:260px;overflow-y:auto;">—</div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<!-- SAVE/LOAD PANEL -->
+<div class="saved-overlay" id="savedOverlay"><div class="saved-panel" id="savedPanel">
+  <div class="saved-header">
+    <h2>✦ Gespeicherte Horoskope</h2>
+    <button class="saved-close" onclick="document.getElementById('savedOverlay').classList.remove('open')">✕</button>
+  </div>
+  <div class="saved-list" id="savedList"></div>
+  <div class="saved-footer">
+    <div id="storageInfo" style="font-size:10px;color:#4A7FAA;margin-bottom:6px;text-align:center;"></div>
+    <button class="btn btn-gold" style="width:100%;font-size:12px;" onclick="saveCurrentChart()">
+      ＋ Aktuelles Horoskop speichern
+    </button>
+    <div style="margin-top:8px;display:flex;gap:6px;">
+      <button class="btn btn-gold" style="flex:1;font-size:11px;" onclick="exportAllCharts()">↓ JSON Export</button>
+      <label class="btn btn-gold" style="flex:1;font-size:11px;text-align:center;cursor:pointer;">
+        ↑ JSON Import<input type="file" accept=".json" style="display:none" onchange="importCharts(event)">
+      </label>
+    </div>
+  </div>
+</div></div>
+
+<!-- FLOATING BUTTON -->
+<button class="save-trigger" onclick="toggleSavedPanel()" title="Horoskope speichern/laden">☰</button>
+<div class="notif" id="notif"></div>
+
+<script>
+// ══════════════════════════════════════════════════════════════════
+// ASTROLOGICAL DATA
+// ══════════════════════════════════════════════════════════════════
+const SIGNS = ['Widder','Stier','Zwillinge','Krebs','Löwe','Jungfrau','Waage','Skorpion','Schütze','Steinbock','Wassermann','Fische'];
+const SIGN_ELEM = ['F','E','L','W','F','E','L','W','F','E','L','W']; // fire/earth/air/water
+const SIGN_KREUZ = ['K','F','V','K','F','V','K','F','V','K','F','V']; // kard/fix/mut
+
+// Würden: Domizil, Exaltation, Exil, Fall
+// [sign_idx] for each dignity type
+const DIGNITIES = {
+  // planet_id: { domizil:[signs], exaltation:[signs], exil:[signs], fall:[signs] }
+  0: { domizil:[4],    exaltation:[0],   exil:[10],  fall:[6]  }, // Sonne
+  1: { domizil:[3],    exaltation:[1],   exil:[9],   fall:[7]  }, // Mond
+  2: { domizil:[5,2],  exaltation:[5],   exil:[11,8],fall:[7]  }, // Merkur
+  3: { domizil:[1,6],  exaltation:[11],  exil:[7,0], fall:[5]  }, // Venus
+  4: { domizil:[0,7],  exaltation:[9],   exil:[6,1], fall:[3]  }, // Mars
+  5: { domizil:[8,11], exaltation:[3],   exil:[2,5], fall:[9]  }, // Jupiter
+  6: { domizil:[9,10], exaltation:[6],   exil:[3,4], fall:[0]  }, // Saturn
+  7: { domizil:[10],   exaltation:[],    exil:[4],   fall:[]   }, // Uranus
+  8: { domizil:[11],   exaltation:[],    exil:[5],   fall:[]   }, // Neptun
+  9: { domizil:[7],    exaltation:[],    exil:[1],   fall:[]   }, // Pluto
+ 10: { domizil:[],     exaltation:[],    exil:[],    fall:[]   }, // Chiron
+ 13: { domizil:[],     exaltation:[],    exil:[],    fall:[]   }, // AC
+ 14: { domizil:[],     exaltation:[],    exil:[],    fall:[]   }, // MC
+ 11: { domizil:[],     exaltation:[],    exil:[],    fall:[]   }, // Knoten
+ 12: { domizil:[],     exaltation:[],    exil:[],    fall:[]   }, // Lilith
+};
+
+function getDignity(planetIdx, signIdx) {
+  const d = DIGNITIES[planetIdx];
+  if (!d) return '–';
+  if (d.domizil.includes(signIdx)) return 'Domizil';
+  if (d.exaltation.includes(signIdx)) return 'Exaltation';
+  if (d.exil.includes(signIdx)) return 'Exil';
+  if (d.fall.includes(signIdx)) return 'Fall';
+  return 'Peregrin';
+}
+
+// Adjustable bonus/malus values
+let bonusSettings = {
+  digDomizil:    3.0,
+  digExaltation: 2.0,
+  digExil:      -2.0,
+  digFall:      -3.0,
+  digPeregrin:  -1.0,
+  houseAngular:  2.0,
+  houseSuccedent:1.0,
+  houseCadent:   0.0,
+  retroMalus:   -1.5,
+  rulerBonus:    0.5,
+};
+
+// DIG_BONUS now reads from bonusSettings dynamically
+function getDIGBonus(dig) {
+  switch(dig) {
+    case 'Domizil':    return bonusSettings.digDomizil;
+    case 'Exaltation': return bonusSettings.digExaltation;
+    case 'Exil':       return bonusSettings.digExil;
+    case 'Fall':       return bonusSettings.digFall;
+    case 'Peregrin':   return bonusSettings.digPeregrin;
+    default: return 0;
+  }
+}
+
+const PLANETS_DEF = [
+  {id:0, sym:'☉', name:'Sonne',   base:10},
+  {id:1, sym:'☽', name:'Mond',    base:9},
+  {id:2, sym:'☿', name:'Merkur',  base:7},
+  {id:3, sym:'♀', name:'Venus',   base:7},
+  {id:4, sym:'♂', name:'Mars',    base:6},
+  {id:5, sym:'♃', name:'Jupiter', base:5},
+  {id:6, sym:'♄', name:'Saturn',  base:5},
+  {id:7, sym:'⛢', name:'Uranus',  base:3},
+  {id:8, sym:'♆', name:'Neptun',  base:2},
+  {id:9, sym:'♇', name:'Pluto',   base:2},
+  {id:10,sym:'⚷', name:'Chiron',  base:1},
+  {id:11,sym:'☊', name:'Knoten',  base:2},
+  {id:12,sym:'⊗', name:'Lilith',  base:1},
+  {id:13,sym:'AC', name:'Aszendent', base:9, isAngle:true},
+  {id:14,sym:'MC', name:'MC',        base:7, isAngle:true},
+];
+
+const ASP_DEFS = [
+  {name:'Konjunktion', angle:0,   orb:10, base:10, color:'#C9A84C'},
+  {name:'Opposition',  angle:180, orb:10, base:8,  color:'#8B3A3A'},
+  {name:'Trigon',      angle:120, orb:8,  base:7,  color:'#3A6B4A'},
+  {name:'Quadrat',     angle:90,  orb:8,  base:6,  color:'#8B3A3A'},
+  {name:'Sextil',      angle:60,  orb:6,  base:4,  color:'#4A7FA5'},
+  {name:'Quincunx',    angle:150, orb:4,  base:2,  color:'#666'},
+  {name:'Halbquadrat', angle:45,  orb:3,  base:2,  color:'#666'},
+  {name:'Sesquiquadrat',angle:135,orb:3,  base:2,  color:'#666'},
+];
+
+// Haushüter
+const RULER_OF = {1:4,2:3,3:2,4:1,5:0,6:2,7:3,8:[4,9],9:5,10:6,11:7,12:8};
+function rulerBonus(pIdx){ let b=0; for(let h=1;h<=12;h++){ const r=RULER_OF[h]; const rs=Array.isArray(r)?r:[r]; if(rs.includes(pIdx)) b+=bonusSettings.rulerBonus; } return b; }
+function houseBonus(h){ 
+  if ([1,4,7,10].includes(h)) return bonusSettings.houseAngular;
+  if ([2,5,8,11].includes(h)) return bonusSettings.houseSuccedent;
+  return bonusSettings.houseCadent;
+}
+function orbFactor(maxOrb,orb){ return Math.max(0.1,1-(Math.abs(orb)/maxOrb)*0.8); }
+
+// ══════════════════════════════════════════════════════════════════
+// STATE
+// ══════════════════════════════════════════════════════════════════
+let pW = PLANETS_DEF.map(p=>p.base);
+let aW = ASP_DEFS.map(a=>a.base);
+let flags = {planetW:true,aspectW:true,dignity:true,houseStr:true,retro:true,ruler:true,nodes:true,lilith:true,acmc:true};
+
+// Planet data: sign (0-11), deg (0-29.99), house (1-12), retro
+let planetData = PLANETS_DEF.map((p,i)=>({sign:0,deg:0,house:i===13?1:i===14?10:1,retro:false}));
+
+// Aspects: [{p1,p2,type(0-7),orb}]
+let aspectList = [];
+
+// ══════════════════════════════════════════════════════════════════
+// BUILD PLANET ENTRIES
+// ══════════════════════════════════════════════════════════════════
+function buildPlanetEntries(){
+  const c=document.getElementById('planet-entries'); c.innerHTML='';
+  PLANETS_DEF.forEach((p,i)=>{
+    const d=planetData[i];
+    const signOpts=SIGNS.map((s,si)=>`<option value="${si}"${d.sign===si?' selected':''}>${s}</option>`).join('');
+    const div=document.createElement('div'); div.className='planet-entry'; div.id='pe_'+i;
+    const isAngle = !!p.isAngle;
+    const rBtn = isAngle
+      ? '<span style="font-size:10px;color:#4A7FAA;margin-left:auto;">Winkel</span>'
+      : '<button class="retro-btn'+(d.retro?' on':'')+'" onclick="toggleRetro('+i+')" id="rbtn_'+i+'">'+(d.retro?'℞ Retrograd':'Direkt')+'</button>';
+    div.innerHTML=`
+      <div class="pe-header">
+        <span class="pe-sym" style="${isAngle?'color:#C9A84C;font-weight:600;':''}">${p.sym}</span>
+        <span class="pe-name">${p.name}</span>
+        ${rBtn}
+      </div>
+      <div class="pe-body">
+        <div><label>Zeichen</label><select onchange="onSignChange(${i},this.value)">${signOpts}</select></div>
+        <div><label>Grad</label><input type="number" min="0" max="29.99" step="0.01" value="${d.deg.toFixed(2)}" onchange="onDegChange(${i},this.value)"></div>
+        <div><label>Haus</label><input type="number" min="1" max="12" step="1" value="${d.house}" ${isAngle?'readonly':''} onchange="onHouseChange(${i},this.value)"></div>
+      </div>
+      <div id="digbadge_${i}">${renderDigBadge(i)}</div>`;
+    c.appendChild(div);
+  });
+}
+
+function renderDigBadge(i){
+  const dig=getDignity(i,planetData[i].sign);
+  const cls={Domizil:'dig-domizil',Exaltation:'dig-exaltation',Exil:'dig-exil',Fall:'dig-fall',Peregrin:'dig-peregrin','–':'dig-neutral'}[dig]||'dig-neutral';
+  return `<span class="dig-badge ${cls}">${dig}</span>`;
+}
+
+function toggleRetro(i){
+  planetData[i].retro=!planetData[i].retro;
+  document.getElementById('rbtn_'+i).className='retro-btn'+(planetData[i].retro?' on':'');
+  document.getElementById('rbtn_'+i).textContent=planetData[i].retro?'℞ Retrograd':'Direkt';
+  update();
+}
+
+function onSignChange(i,v){
+  planetData[i].sign=+v;
+  document.getElementById('digbadge_'+i).innerHTML=renderDigBadge(i);
+  update();
+}
+function onDegChange(i,v){ planetData[i].deg=Math.max(0,Math.min(29.99,+v||0)); update(); }
+function onHouseChange(i,v){ planetData[i].house=Math.max(1,Math.min(12,+v||1)); update(); }
+
+// ══════════════════════════════════════════════════════════════════
+// AUTO-CALCULATE ASPECTS
+// ══════════════════════════════════════════════════════════════════
+function toAbsDeg(i){ return planetData[i].sign*30+planetData[i].deg; }
+
+function calcAspects(){
+  aspectList=[];
+  const n=PLANETS_DEF.length;
+  for(let i=0;i<n;i++){
+    for(let j=i+1;j<n;j++){
+      const a=toAbsDeg(i), b=toAbsDeg(j);
+      let diff=Math.abs(a-b); if(diff>180) diff=360-diff;
+      for(let t=0;t<ASP_DEFS.length;t++){
+        const angle=ASP_DEFS[t].angle, maxOrb=ASP_DEFS[t].orb;
+        const orb=Math.abs(diff-angle);
+        if(orb<=maxOrb){
+          aspectList.push({p1:i,p2:j,type:t,orb:Math.round(orb*100)/100});
+        }
+      }
+    }
+  }
+  const ci = document.getElementById('calc-info');
+  if (ci) ci.textContent = `${aspectList.length} Aspekte berechnet.`;
+  buildAspectEntries();
+  update();
+}
+
+// ══════════════════════════════════════════════════════════════════
+// ASPECT ENTRIES
+// ══════════════════════════════════════════════════════════════════
+function buildAspectEntries(){
+  const c=document.getElementById('asp-entries'); c.innerHTML='';
+  aspectList.forEach((_,i)=>renderAspectRow(i));
+}
+
+function renderAspectRow(i){
+  const a=aspectList[i];
+  const c=document.getElementById('asp-entries');
+  const pOpts=PLANETS_DEF.map((p,pi)=>`<option value="${pi}"${a.p1===pi?' selected':''}>${p.sym} ${p.name}</option>`).join('');
+  const p2Opts=PLANETS_DEF.map((p,pi)=>`<option value="${pi}"${a.p2===pi?' selected':''}>${p.sym} ${p.name}</option>`).join('');
+  const tOpts=ASP_DEFS.map((d,ti)=>`<option value="${ti}"${a.type===ti?' selected':''}>${d.name}</option>`).join('');
+  const row=document.createElement('div'); row.className='asp-entry'; row.id='arow_'+i;
+  row.innerHTML=`
+    <div><label>Planet 1</label><select onchange="aspectList[${i}].p1=+this.value;update()">${pOpts}</select></div>
+    <div><label>Planet 2</label><select onchange="aspectList[${i}].p2=+this.value;update()">${p2Opts}</select></div>
+    <div><label>Aspekt</label><select onchange="aspectList[${i}].type=+this.value;update()">${tOpts}</select></div>
+    <div><label>Orbis°</label><input type="number" min="0" max="15" step="0.1" value="${a.orb}" onchange="aspectList[${i}].orb=+this.value;update()"></div>
+    <button class="asp-del" onclick="delAspect(${i})">✕</button>`;
+  c.appendChild(row);
+}
+
+function addAspect(){
+  aspectList.push({p1:0,p2:1,type:0,orb:5});
+  const c=document.getElementById('asp-entries');
+  const i=aspectList.length-1;
+  renderAspectRow(i);
+  update();
+}
+
+function delAspect(i){
+  aspectList.splice(i,1);
+  buildAspectEntries();
+  update();
+}
+
+// ══════════════════════════════════════════════════════════════════
+// COMPUTE
+// ══════════════════════════════════════════════════════════════════
+function compute(){
+  const base=[],digS=[],houseS=[],retroS=[],rulerS=[],aspectS=[];
+  PLANETS_DEF.forEach((_,i)=>{
+    const dig=getDignity(i,planetData[i].sign);
+    base.push(flags.planetW?pW[i]:PLANETS_DEF[i].base);
+    digS.push(flags.dignity?getDIGBonus(dig):0);
+    houseS.push(flags.houseStr?houseBonus(planetData[i].house):0);
+    retroS.push(flags.retro&&planetData[i].retro?bonusSettings.retroMalus:0);
+    rulerS.push(flags.ruler?rulerBonus(i):0);
+    aspectS.push(0);
+  });
+  if(flags.aspectW){
+    aspectList.forEach(a=>{
+      if(!flags.nodes&&(a.p1===11||a.p2===11))return;
+      if(!flags.lilith&&(a.p1===12||a.p2===12))return;
+      const maxOrb=ASP_DEFS[a.type]?.orb||8;
+      const w=aW[a.type]*orbFactor(maxOrb,a.orb);
+      aspectS[a.p1]+=w*0.5; aspectS[a.p2]+=w*0.5;
+    });
+  }
+  const total=PLANETS_DEF.map((_,i)=>Math.max(0,Math.round((base[i]+digS[i]+houseS[i]+retroS[i]+rulerS[i]+aspectS[i])*10)/10));
+  return {total,base,digS,houseS,retroS,rulerS,aspectS};
+}
+
+function getActive(res){
+  return PLANETS_DEF.map((p,i)=>({...p,score:res.total[i],idx:i,base:res.base[i],dig:res.digS[i],house:res.houseS[i],retro:res.retroS[i],ruler:res.rulerS[i],aspect:res.aspectS[i]}))
+    .filter(p=>!(!flags.nodes&&p.idx===11)&&!(!flags.lilith&&p.idx===12)&&!(!flags.acmc&&(p.idx===13||p.idx===14)));
+}
+
+// ══════════════════════════════════════════════════════════════════
+// CHARTS
+// ══════════════════════════════════════════════════════════════════
+let charts={};
+const GOLD='#4A9FD5', GOLD_A='rgba(74,159,213,0.15)';
+
+function buildRadar(data){
+  const labels=data.map(d=>d.sym+' '+d.name), vals=data.map(d=>d.score);
+  if(!charts.radar){
+    charts.radar=new Chart(document.getElementById('radar'),{type:'radar',
+      data:{labels,datasets:[{data:vals,backgroundColor:'rgba(74,159,213,0.15)',borderColor:'#4A9FD5',borderWidth:1.5,pointBackgroundColor:'#4A9FD5',pointRadius:3}]},
+      options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},
+        scales:{r:{min:0,ticks:{stepSize:5,font:{size:9},color:'#bbb'},pointLabels:{font:{size:9},color:'#666'},grid:{color:'rgba(0,0,0,0.07)'},angleLines:{color:'rgba(0,0,0,0.07)'}}}}});
+  } else { charts.radar.data.labels=labels; charts.radar.data.datasets[0].data=vals; charts.radar.update(); }
+}
+
+function buildBar(data){
+  const s=[...data].sort((a,b)=>b.score-a.score);
+  if(!charts.bar){
+    charts.bar=new Chart(document.getElementById('barChart'),{type:'bar',
+      data:{labels:s.map(d=>d.sym),datasets:[{data:s.map(d=>d.score),backgroundColor:s.map((_,i)=>i<3?'#4A9FD5':'rgba(74,159,213,0.3)'),borderRadius:3}]},
+      options:{responsive:true,maintainAspectRatio:false,indexAxis:'y',plugins:{legend:{display:false},tooltip:{callbacks:{title:ctx=>{const i=ctx[0].dataIndex;return s[i].sym+' '+s[i].name;}}}},
+        scales:{x:{grid:{color:'rgba(0,0,0,0.05)'},ticks:{font:{size:10},color:'#888'}},y:{ticks:{font:{size:11},color:'#555'}}}}});
+  } else { charts.bar.data.labels=s.map(d=>d.sym); charts.bar.data.datasets[0].data=s.map(d=>d.score); charts.bar.data.datasets[0].backgroundColor=s.map((_,i)=>i<3?'#4A9FD5':'rgba(74,159,213,0.3)'); charts.bar.update(); }
+}
+
+function buildStack(data){
+  const s=[...data].sort((a,b)=>b.score-a.score).slice(0,8);
+  const ds=[
+    {label:'Basis',    key:'base',  color:'rgba(201,168,76,0.75)'},
+    {label:'Würde',    key:'dig',   color:'rgba(74,127,165,0.75)'},
+    {label:'Haus',     key:'house', color:'rgba(58,107,74,0.75)'},
+    {label:'Herrscher',key:'ruler', color:'rgba(139,58,58,0.75)'},
+    {label:'Aspekte',  key:'aspect',color:'rgba(130,90,180,0.75)'},
+  ].map(d=>({label:d.label,data:s.map(p=>Math.max(0,p[d.key])),backgroundColor:d.color,borderRadius:2,borderSkipped:false}));
+  if(!charts.stack){
+    charts.stack=new Chart(document.getElementById('stackBar'),{type:'bar',
+      data:{labels:s.map(d=>d.sym),datasets:ds},
+      options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'bottom',labels:{font:{size:9},boxWidth:9,padding:7}},tooltip:{callbacks:{title:ctx=>{const i=ctx[0].dataIndex;return s[i].sym+' '+s[i].name;}}}},
+        scales:{x:{stacked:true,ticks:{font:{size:10},color:'#555'}},y:{stacked:true,grid:{color:'rgba(0,0,0,0.05)'},ticks:{font:{size:9},color:'#888'}}}}});
+  } else { charts.stack.data.labels=s.map(d=>d.sym); charts.stack.data.datasets.forEach((d,di)=>{ d.data=s.map(p=>Math.max(0,p[['base','dig','house','ruler','aspect'][di]])); }); charts.stack.update(); }
+}
+
+function buildElemKreuz(){
+  // Calculate from planet positions
+  let elemW=[0,0,0,0], kreuzW=[0,0,0]; // F,E,L,W / K,F,V
+  PLANETS_DEF.forEach((p,i)=>{
+    const w=pW[i]; const si=planetData[i].sign;
+    const ei='FELW'.indexOf(SIGN_ELEM[si]); if(ei>=0) elemW[ei]+=w;
+    const ki='KFV'.indexOf(SIGN_KREUZ[si]); if(ki>=0) kreuzW[ki]+=w;
+  });
+  elemW=elemW.map(v=>Math.round(v*10)/10);
+  kreuzW=kreuzW.map(v=>Math.round(v*10)/10);
+  if(!charts.elem){
+    charts.elem=new Chart(document.getElementById('elemChart'),{type:'radar',
+      data:{labels:['Feuer','Erde','Luft','Wasser'],datasets:[{data:elemW,backgroundColor:'rgba(201,168,76,0.15)',borderColor:'#4A9FD5',borderWidth:1.5,pointBackgroundColor:'#4A9FD5',pointRadius:3}]},
+      options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{r:{min:0,ticks:{stepSize:10,font:{size:9},color:'#bbb'},pointLabels:{font:{size:10},color:'#666'},grid:{color:'rgba(0,0,0,0.07)'},angleLines:{color:'rgba(0,0,0,0.07)'}}}}});
+    charts.kreuz=new Chart(document.getElementById('kreuzChart'),{type:'radar',
+      data:{labels:['Kardinal','Fix','Mutable'],datasets:[{data:kreuzW,backgroundColor:'rgba(74,127,165,0.15)',borderColor:'#4A7FA5',borderWidth:1.5,pointBackgroundColor:'#4A7FA5',pointRadius:3}]},
+      options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{r:{min:0,ticks:{stepSize:10,font:{size:9},color:'#bbb'},pointLabels:{font:{size:10},color:'#666'},grid:{color:'rgba(0,0,0,0.07)'},angleLines:{color:'rgba(0,0,0,0.07)'}}}}});
+  } else {
+    charts.elem.data.datasets[0].data=elemW; charts.elem.update();
+    charts.kreuz.data.datasets[0].data=kreuzW; charts.kreuz.update();
+  }
+}
+
+function buildScoreList(data){
+  const s=[...data].sort((a,b)=>b.score-a.score);
+  const mx=s[0]?.score||1;
+  const l=document.getElementById('scorelist'); l.innerHTML='';
+  s.forEach((d,r)=>{
+    const pct=(d.score/mx*100).toFixed(0);
+    const row=document.createElement('div'); row.className='sc-row';
+    row.innerHTML=`<span class="sc-rank">${r+1}.</span><span class="sc-name">${d.sym} ${d.name}</span><div class="sc-bg"><div class="sc-bar" style="width:${pct}%"></div></div><span class="sc-num">${d.score.toFixed(1)}</span>`;
+    l.appendChild(row);
+  });
+}
+
+function buildDignityDisplay(){
+  const c=document.getElementById('dignity-display'); c.innerHTML='';
+  PLANETS_DEF.forEach((p,i)=>{
+    const dig=getDignity(i,planetData[i].sign);
+    if(dig==='–'||dig==='Peregrin') return;
+    const cls={Domizil:'dig-domizil',Exaltation:'dig-exaltation',Exil:'dig-exil',Fall:'dig-fall'}[dig]||'';
+    const row=document.createElement('div'); row.style.cssText='display:flex;align-items:center;gap:6px;margin-bottom:4px;';
+    row.innerHTML=`<span style="font-size:12px;color:#999;width:20px;">${p.sym}</span><span style="font-size:11px;color:#aaa;width:60px;">${p.name}</span><span class="dig-badge ${cls}">${dig}</span>`;
+    c.appendChild(row);
+  });
+  if(!c.children.length) c.innerHTML='<span style="font-size:11px;color:#555;">Keine aktiven Würden.</span>';
+}
+
+// ══════════════════════════════════════════════════════════════════
+// SLIDERS
+// ══════════════════════════════════════════════════════════════════
+function buildSliders(id,items,weights,cb){
+  const c=document.getElementById(id); if(!c)return; c.innerHTML='';
+  items.forEach((item,i)=>{
+    const nm=typeof item==='string'?item:(item.sym?item.sym+' '+item.name:item.name);
+    const r=document.createElement('div'); r.className='sl-row';
+    r.innerHTML=`<span class="sl-lbl">${nm}</span><input type="range" min="0" max="15" step="1" value="${weights[i]}"><span class="sl-val">${weights[i]}</span>`;
+    const inp=r.querySelector('input'),val=r.querySelector('.sl-val');
+    inp.addEventListener('input',()=>{ weights[i]=+inp.value; val.textContent=inp.value; cb(); saveSettings(); });
+    c.appendChild(r);
+  });
+}
+
+// ══════════════════════════════════════════════════════════════════
+// MAIN UPDATE
+// ══════════════════════════════════════════════════════════════════
+function update(){
+  const res=compute();
+  const active=getActive(res);
+  buildScoreList(active);
+  buildRadar(active);
+  buildBar(active);
+  buildStack(active);
+  buildElemKreuz();
+  buildDignityDisplay();
+}
+
+function updateBadge(){
+  const n=document.getElementById('pName').value||'—';
+  document.getElementById('displayName').textContent=n;
+  const lat=document.getElementById('pLat').value;
+  const lon=document.getElementById('pLon').value;
+  const coords=lat&&lon?` · ${parseFloat(lat).toFixed(4)}°N ${parseFloat(lon).toFixed(4)}°E`:'';
+  document.getElementById('displayMeta').textContent=
+    [document.getElementById('pDate').value,
+     document.getElementById('pTime').value,
+     document.getElementById('pPlace').value+coords,
+     document.getElementById('pType').value+' · '+document.getElementById('pHouse').value
+    ].filter(Boolean).join(' · ');
+}
+
+// ══════════════════════════════════════════════════════════════════
+// GEO SEARCH (Nominatim / OpenStreetMap)
+// ══════════════════════════════════════════════════════════════════
+async function geoSearch(){
+  const q = document.getElementById('pPlace').value.trim();
+  if(!q){ document.getElementById('geoStatus').textContent='Bitte Ortsname eingeben.'; return; }
+  const btn = document.getElementById('geoBtn');
+  const status = document.getElementById('geoStatus');
+  const results = document.getElementById('geoResults');
+  btn.textContent='⏳'; btn.disabled=true;
+  status.textContent='Suche läuft…';
+  results.innerHTML='';
+
+  // Try multiple APIs that support CORS from file://
+  const apis = [
+    // 1. Nominatim with no-cors workaround via public proxy
+    async () => {
+      const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=5&accept-language=de`;
+      const res = await fetch(url, { mode:'cors', headers:{'User-Agent':'HoroskopSynthese/1.0'} });
+      return await res.json();
+    },
+    // 2. Photon (Komoot) — also free, often more permissive
+    async () => {
+      const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5&lang=de`;
+      const res = await fetch(url);
+      const data = await res.json();
+      return data.features.map(f => ({
+        display_name: [f.properties.name, f.properties.city, f.properties.country].filter(Boolean).join(', '),
+        lat: f.geometry.coordinates[1],
+        lon: f.geometry.coordinates[0],
+      }));
+    },
+  ];
+
+  let found = false;
+  for (const apiFn of apis) {
+    try {
+      const data = await apiFn();
+      if (!data || !data.length) continue;
+      status.textContent = 'Ort wählen:';
+      data.slice(0,5).forEach(d => {
+        const lat = parseFloat(d.lat).toFixed(4);
+        const lon = parseFloat(d.lon).toFixed(4);
+        const name = (d.display_name||'').split(',').slice(0,3).join(', ');
+        const div = document.createElement('div'); div.className='geo-result';
+        div.innerHTML=`<div>${name}</div><div class="geo-coords">${lat}° N &nbsp; ${lon}° E</div>`;
+        div.onclick=()=>{
+          document.getElementById('pLat').value=lat;
+          document.getElementById('pLon').value=lon;
+          document.getElementById('pPlace').value=name;
+          results.innerHTML='';
+          status.style.color='#4AB87A';
+          status.textContent='✓ Koordinaten übernommen.';
+          updateBadge();
+        };
+        results.appendChild(div);
+      });
+      found = true;
+      break;
+    } catch(e) {
+      console.warn('Geo API failed:', e.message);
+    }
+  }
+
+  if (!found) {
+    status.style.color='#E05555';
+    status.innerHTML='Suche nicht möglich (lokale Datei).<br>Bitte Koordinaten manuell eintragen oder die App online öffnen.';
+    // Show manual coordinate helper
+    showCoordHelper(q);
+  }
+  btn.textContent='🔍 Suchen'; btn.disabled=false;
+}
+
+function showCoordHelper(q) {
+  const results = document.getElementById('geoResults');
+  // Well-known cities with coordinates for quick selection
+  const known = [
+    ['Aarau, Schweiz',47.3925,8.0444],
+    ['Basel, Schweiz',47.5596,7.5886],
+    ['Zürich, Schweiz',47.3769,8.5417],
+    ['Bern, Schweiz',46.9480,7.4474],
+    ['Genf, Schweiz',46.2044,6.1432],
+    ['Wien, Österreich',48.2082,16.3738],
+    ['München, Deutschland',48.1351,11.5820],
+    ['Berlin, Deutschland',52.5200,13.4050],
+    ['Bukarest, Rumänien',44.4268,26.1025],
+    ['Cluj-Napoca, Rumänien',46.7712,23.6236],
+    ['Mediasch, Rumänien',46.1563,24.3515],
+    ['Hermannstadt, Rumänien',45.7983,24.1256],
+    ['London, UK',51.5074,-0.1278],
+    ['Paris, Frankreich',48.8566,2.3522],
+    ['Rom, Italien',41.9028,12.4964],
+    ['Madrid, Spanien',40.4168,-3.7038],
+    ['Moskau, Russland',55.7558,37.6173],
+    ['New York, USA',40.7128,-74.0060],
+    ['Los Angeles, USA',34.0522,-118.2437],
+  ];
+  const q_lower = q.toLowerCase();
+  const matches = known.filter(([name]) => name.toLowerCase().includes(q_lower));
+  const show = matches.length ? matches : known;
+  
+  const wrapper = document.createElement('div');
+  wrapper.style.cssText='margin-top:6px;';
+  wrapper.innerHTML='<div style="font-size:10px;color:#4A7FAA;margin-bottom:4px;">Bekannte Städte (Auswahl):</div>';
+  show.slice(0,6).forEach(([name,lat,lon]) => {
+    const div = document.createElement('div'); div.className='geo-result';
+    div.innerHTML=`<div>${name}</div><div class="geo-coords">${lat.toFixed(4)}° N &nbsp; ${lon.toFixed(4)}° E</div>`;
+    div.onclick=()=>{
+      document.getElementById('pLat').value=lat.toFixed(4);
+      document.getElementById('pLon').value=lon.toFixed(4);
+      document.getElementById('pPlace').value=name;
+      document.getElementById('geoResults').innerHTML='';
+      document.getElementById('geoStatus').style.color='#4AB87A';
+      document.getElementById('geoStatus').textContent='✓ Koordinaten übernommen.';
+      updateBadge();
+    };
+    wrapper.appendChild(div);
+  });
+  results.appendChild(wrapper);
+}
+
+// ══════════════════════════════════════════════════════════════════
+// TABS
+// ══════════════════════════════════════════════════════════════════
+function switchTab(name){
+  document.querySelectorAll('.tab').forEach((t,i)=>{ const names=['eingabe','gewichte','faktoren','transite','horoskop']; t.classList.toggle('active',names[i]===name); });
+  document.querySelectorAll('.tab-pane').forEach(p=>p.classList.remove('active'));
+  document.getElementById('tab-'+name).classList.add('active');
+  const isTransit  = name === 'transite';
+  const isHoroskop = name === 'horoskop';
+  const rightPanel    = document.getElementById('rightPanel');
+  const transitPanel  = document.getElementById('transitPanel');
+  const horoskopPanel = document.getElementById('horoskopPanel');
+  if (rightPanel)    rightPanel.style.display    = (isTransit||isHoroskop) ? 'none' : '';
+  if (transitPanel)  transitPanel.style.display  = isTransit  ? 'block' : 'none';
+  if (horoskopPanel) horoskopPanel.style.display = isHoroskop ? 'block' : 'none';
+  if (isTransit)  renderTransitTab();
+  if (isHoroskop) requestAnimationFrame(() => drawRadixWithTransits());
+}
+
+// ══════════════════════════════════════════════════════════════════
+// LOAD EXAMPLE (Urs)
+// ══════════════════════════════════════════════════════════════════
+function loadExample(){
+  document.getElementById('pName').value='Urs Viktor Wehrli';
+  document.getElementById('pDate').value='02.09.1956';
+  document.getElementById('pTime').value='09:45';
+  document.getElementById('pPlace').value='Aarau, Schweiz';
+  document.getElementById('pLat').value='47.3925';
+  document.getElementById('pLon').value='8.0444';
+  document.getElementById('pType').value='Radix';
+  const tzSel=document.getElementById('pTZ');
+  if(tzSel) tzSel.value='1'; // MEZ
+
+  // sign indices: Widder=0..Fische=11
+  const ex=[
+    {sign:5,deg:9.84, house:5, retro:false},  // Sonne Jungfrau
+    {sign:4,deg:5.91, house:4, retro:false},   // Mond Löwe
+    {sign:5,deg:6.83, house:5, retro:false},   // Merkur Jungfrau
+    {sign:3,deg:24.0, house:4, retro:false},   // Venus Krebs
+    {sign:11,deg:19.91,house:4, retro:false},  // Mars Fische
+    {sign:5,deg:11.59,house:5, retro:false},   // Jupiter Jungfrau
+    {sign:7,deg:27.07,house:7, retro:false},   // Saturn Skorpion
+    {sign:4,deg:5.73, house:4, retro:false},   // Uranus Löwe
+    {sign:6,deg:28.43,house:6, retro:false},   // Neptun Waage
+    {sign:4,deg:28.68,house:4, retro:false},   // Pluto Löwe
+    {sign:10,deg:3.05,house:11,retro:true },   // Chiron Wassermann
+    {sign:8,deg:18.8, house:9, retro:true },   // Knoten Schütze
+    {sign:5,deg:18.8, house:5, retro:false},   // Lilith Jungfrau
+  ];
+  ex.forEach((e,i)=>{ planetData[i]={...e}; });
+  buildPlanetEntries();
+
+  aspectList=[
+    {p1:4,p2:8, type:0,orb:0.1},
+    {p1:8,p2:5, type:4,orb:0.2},
+    {p1:8,p2:6, type:2,orb:0.3},
+    {p1:1,p2:5, type:2,orb:0.3},
+    {p1:4,p2:12,type:3,orb:0.6},
+    {p1:3,p2:6, type:2,orb:0.6},
+    {p1:3,p2:5, type:4,orb:0.8},
+    {p1:1,p2:11,type:4,orb:0.9},
+    {p1:4,p2:0, type:0,orb:1.0},
+    {p1:1,p2:9, type:0,orb:1.5},
+    {p1:6,p2:12,type:0,orb:1.6},
+    {p1:3,p2:4, type:0,orb:1.7},
+    {p1:8,p2:1, type:3,orb:1.7},
+    {p1:0,p2:11,type:2,orb:1.8},
+    {p1:3,p2:11,type:4,orb:1.9},
+    {p1:3,p2:0, type:2,orb:2.9},
+    {p1:3,p2:4, type:2,orb:3.5},
+    {p1:3,p2:0, type:2,orb:4.4},
+  ];
+  document.getElementById('calc-info').textContent=aspectList.length+' Aspekte aus Beispieldaten geladen.';
+  buildAspectEntries();
+  updateBadge();
+  update();
+}
+
+// ══════════════════════════════════════════════════════════════════
+// TOGGLES
+// ══════════════════════════════════════════════════════════════════
+document.querySelectorAll('.tog input').forEach(cb=>{
+  const tog=cb.closest('.tog');
+  cb.addEventListener('change',()=>{ flags[cb.dataset.key]=cb.checked; tog.classList.toggle('on',cb.checked); update(); saveSettings(); });
+});
+
+// ══════════════════════════════════════════════════════════════════
+// INIT
+// ══════════════════════════════════════════════════════════════════
+buildPlanetEntries();
+
+// ══════════════════════════════════════════════════════════════════
+// PERSISTENT SETTINGS — Gewichtungen & Faktoren dauerhaft speichern
+// ══════════════════════════════════════════════════════════════════
+const SETTINGS_KEY = 'horoskop_settings';
+
+function saveSettings() {
+  try {
+    const settings = {
+      pW: [...pW],
+      aW: [...aW],
+      flags: {...flags},
+      bonusSettings: {...bonusSettings},
+    };
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch(e) {}
+}
+
+function loadSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return false;
+    const s = JSON.parse(raw);
+    if (s.pW && s.pW.length === pW.length) s.pW.forEach((v,i) => pW[i] = v);
+    if (s.aW && s.aW.length === aW.length) s.aW.forEach((v,i) => aW[i] = v);
+    if (s.flags) Object.assign(flags, s.flags);
+    if (s.bonusSettings) Object.assign(bonusSettings, s.bonusSettings);
+    return true;
+  } catch(e) { return false; }
+}
+
+function resetSettings() {
+  try { localStorage.removeItem(SETTINGS_KEY); } catch(e) {}
+  PLANETS_DEF.forEach((p,i) => pW[i] = p.base);
+  ASP_DEFS.forEach((a,i) => aW[i] = a.base);
+  flags = {planetW:true,aspectW:true,dignity:true,houseStr:true,retro:true,ruler:true,nodes:true,lilith:true,acmc:true};
+  bonusSettings = {digDomizil:3,digExaltation:2,digExil:-2,digFall:-3,digPeregrin:-1,
+    houseAngular:2,houseSuccedent:1,houseCadent:0,retroMalus:-1.5,rulerBonus:0.5};
+  buildBonusSliders();
+  buildSliders('psliders',PLANETS_DEF,pW,update);
+  buildSliders('asliders',ASP_DEFS.map(a=>a.name),aW,update);
+  // Restore toggles
+  document.querySelectorAll('.tog input').forEach(cb => {
+    const key = cb.dataset.key;
+    if (key) { cb.checked = flags[key]; cb.closest('.tog').classList.toggle('on', flags[key]); }
+  });
+  update();
+  showNotif('✓ Einstellungen zurückgesetzt');
+}
+
+function buildBonusSliders() {
+  // Würden
+  const digItems = [
+    {key:'digDomizil',    label:'Domizil',    min:0,  max:6,  step:0.5},
+    {key:'digExaltation', label:'Exaltation', min:0,  max:6,  step:0.5},
+    {key:'digExil',       label:'Exil',       min:-6, max:0,  step:0.5},
+    {key:'digFall',       label:'Fall',       min:-6, max:0,  step:0.5},
+    {key:'digPeregrin',   label:'Peregrin',   min:-3, max:0,  step:0.5},
+  ];
+  const houseItems = [
+    {key:'houseAngular',   label:'Angular',   min:0, max:5, step:0.5},
+    {key:'houseSuccedent', label:'Succedent', min:0, max:5, step:0.5},
+    {key:'houseCadent',    label:'Cadent',    min:0, max:3, step:0.5},
+  ];
+  const otherItems = [
+    {key:'retroMalus',  label:'Retrograd',  min:-5, max:0,  step:0.5},
+    {key:'rulerBonus',  label:'Haushüter',  min:0,  max:3,  step:0.25},
+  ];
+
+  function buildGroup(containerId, items) {
+    const c = document.getElementById(containerId);
+    if (!c) return;
+    c.innerHTML = '';
+    items.forEach(item => {
+      const val = bonusSettings[item.key];
+      const r = document.createElement('div'); r.className = 'sl-row';
+      const color = val > 0 ? '#4AB87A' : val < 0 ? '#E05555' : '#888';
+      r.innerHTML = `<span class="sl-lbl">${item.label}</span>
+        <input type="range" min="${item.min}" max="${item.max}" step="${item.step}" value="${val}">
+        <span class="sl-val" style="color:${val>=0?'#4AB87A':'#E05555'}">${val>=0?'+':''}${val}</span>`;
+      const inp = r.querySelector('input');
+      const valEl = r.querySelector('.sl-val');
+      inp.addEventListener('input', () => {
+        const v = parseFloat(inp.value);
+        bonusSettings[item.key] = v;
+        valEl.textContent = (v >= 0 ? '+' : '') + v;
+        valEl.style.color = v > 0 ? '#4AB87A' : v < 0 ? '#E05555' : '#888';
+        update();
+        saveSettings();
+      });
+      c.appendChild(r);
+    });
+  }
+
+  buildGroup('dignitySliders', digItems);
+  buildGroup('houseSliders', houseItems);
+  buildGroup('otherSliders', otherItems);
+}
+
+
+buildSliders('psliders',PLANETS_DEF,pW,update);
+buildSliders('asliders',ASP_DEFS.map(a=>a.name),aW,update);
+buildBonusSliders();
+
+loadExample();
+
+// Load saved settings AFTER loadExample so they override its defaults
+if (loadSettings()) {
+  buildSliders('psliders',PLANETS_DEF,pW,update);
+  buildSliders('asliders',ASP_DEFS.map(a=>a.name),aW,update);
+  buildBonusSliders();
+  document.querySelectorAll('.tog input').forEach(cb => {
+    const key = cb.dataset.key;
+    if (key && flags[key] !== undefined) {
+      cb.checked = flags[key];
+      cb.closest('.tog').classList.toggle('on', flags[key]);
+    }
+  });
+  update();
+}
+
+// ══════════════════════════════════════════════════════════════════
+// ASTRO.COM IMPORT PARSER
+// ══════════════════════════════════════════════════════════════════
+
+
+
+
+
+
+// ══════════════════════════════════════════════════════════════════
+// EPHEMERIS — astronomy-engine integration
+// Berechnet Planetenpositionen aus Datum/Zeit/Ort
+// ══════════════════════════════════════════════════════════════════
+
+function parseDate(dateStr, timeStr, tz) {
+  // dateStr: "TT.MM.JJJJ" or "DD. Month YYYY"
+  // timeStr: "HH:MM"
+  let d, m, y;
+  const iso = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const de  = dateStr.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+  const long = dateStr.match(/^(\d{1,2})\.\s*(\w+)\s*(\d{4})$/);
+  const MONTHS_DE = {
+    'januar':1,'februar':2,'märz':3,'april':4,'mai':5,'juni':6,
+    'juli':7,'august':8,'september':9,'oktober':10,'november':11,'dezember':12,
+    'january':1,'february':2,'march':3,'june':6,'july':7,'august':8,
+    'september':9,'october':10,'november':11,'december':12
+  };
+  if (iso)  { y=+iso[1]; m=+iso[2]; d=+iso[3]; }
+  else if (de)   { d=+de[1];  m=+de[2];  y=+de[3]; }
+  else if (long) { d=+long[1]; m=MONTHS_DE[long[2].toLowerCase()]||1; y=+long[3]; }
+  else return null;
+
+  const tp = (timeStr||'12:00').match(/(\d{1,2}):(\d{2})/);
+  const h = tp ? +tp[1] : 12;
+  const min = tp ? +tp[2] : 0;
+  const tzOff = parseFloat(tz)||0;
+  // Convert local time to UTC
+  const utcH = h - tzOff;
+  return new Date(Date.UTC(y, m-1, d, utcH, min, 0));
+}
+
+function detectTZ(dateStr) {
+  // rough auto-detect for Switzerland (MEZ=+1, MESZ=+2)
+  const de = dateStr.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+  if (!de) return 1;
+  const m = +de[2];
+  return (m >= 4 && m <= 9) ? 2 : 1; // MESZ April-Sept
+}
+
+async function calcFromEphemeris() {
+  const btn = document.getElementById('ephBtn');
+  const status = document.getElementById('ephStatus');
+
+  // Library is inline — always available
+  if (typeof Astronomy === 'undefined') {
+    status.style.color = '#C97070';
+    status.textContent = '✗ Interner Fehler: Bibliothek nicht initialisiert.';
+    btn.textContent = '✦ Planetenpos. automatisch berechnen'; btn.disabled = false;
+    return;
+  }
+
+  const dateStr  = document.getElementById('pDate').value.trim();
+  const timeStr  = document.getElementById('pTime').value.trim();
+  const latStr   = document.getElementById('pLat').value.trim();
+  const lonStr   = document.getElementById('pLon').value.trim();
+
+  if (!dateStr) { status.style.color='#C97070'; status.textContent='✗ Bitte Geburtsdatum eingeben.'; return; }
+
+  // Auto-detect timezone (simple: ask user or default to +1)
+  const tzSelect = document.getElementById('pTZ');
+  const dstSelect = document.getElementById('pDST');
+  let tzGuess;
+  if (tzSelect && tzSelect.value !== 'auto') {
+    tzGuess = parseFloat(tzSelect.value) + (dstSelect ? parseFloat(dstSelect.value) : 0);
+  } else {
+    tzGuess = detectTZ(dateStr);
+  }
+  const date = parseDate(dateStr, timeStr, tzGuess);
+  if (!date) { status.style.color='#C97070'; status.textContent='✗ Datum nicht erkannt (TT.MM.JJJJ erwartet)'; return; }
+
+  btn.textContent = '⏳ Berechne...'; btn.disabled = true;
+  status.style.color = '#666'; status.textContent = 'Berechne Planetenpositionen...';
+
+  try {
+    const SIGNS = ['Widder','Stier','Zwillinge','Krebs','Löwe','Jungfrau','Waage','Skorpion','Schütze','Steinbock','Wassermann','Fische'];
+    const SIGN_IDX = Object.fromEntries(SIGNS.map((s,i)=>[s,i]));
+
+    // Body strings for inline library
+    const BODY_MAP = [
+      'Sun','Moon','Mercury','Venus','Mars',
+      'Jupiter','Saturn','Uranus','Neptune','Pluto',
+      null, // Chiron
+      null, // North Node
+      null, // Lilith
+    ];
+
+    const lat = parseFloat(latStr) || 47.39;
+    const lon = parseFloat(lonStr) || 8.04;
+
+    // Calculate ecliptic longitudes
+    const eclLons = [];
+    for (let i = 0; i < 10; i++) {
+      const body = BODY_MAP[i];
+      if (!body) { eclLons.push(0); continue; }
+      try {
+        const elon = Astronomy.EclipticLongitude(body, date);
+        eclLons.push(((elon % 360) + 360) % 360);
+      } catch(bodyErr) {
+        console.warn('Could not calc body', i, body, bodyErr.message);
+        // Fallback: use existing planetData value
+        eclLons.push(planetData[i] ? planetData[i].sign * 30 + planetData[i].deg : 0);
+      }
+    }
+
+    // North Node (mean lunar node)
+    // astronomy-engine: Astronomy.MoonNode returns ascending/descending node events
+    // For mean node at a date, use the formula
+    const jd = (date.getTime() / 86400000) + 2440587.5;
+    const T = (jd - 2451545.0) / 36525.0;
+    const meanNode = ((125.0445479 - 1934.1362608*T + 0.0020754*T*T + T*T*T/467441.0) % 360 + 360) % 360;
+    eclLons[11] = meanNode;
+
+    // Lilith (mean apogee)
+    const lilith = ((83.3532465 + 4069.0137287*T - 0.0103200*T*T) % 360 + 360) % 360;
+    eclLons[12] = lilith;
+
+    // Chiron — approximate (Meeus-based, period ~50.4 years)
+    // Perihelion 1996.0 at ~209° ecliptic
+    const chirPeriJD = 2450083.0; // ~Feb 1996
+    const chirPeriod = 50.42 * 365.25;
+    const jd_local = jd;
+    const chirMeanMotion = 360.0 / chirPeriod;
+    const chirM = ((jd_local - chirPeriJD) * chirMeanMotion % 360 + 360) % 360;
+    const chirPeri = 209.0; // argument of perihelion at J2000 approx
+    const chirE = 0.3816; // eccentricity
+    const chirMr = chirM * Math.PI/180;
+    // Equation of center (simplified)
+    const chirEq = (2*chirE - chirE**3/4)*Math.sin(chirMr)*180/Math.PI;
+    const chirLon = ((chirM + chirEq + chirPeri) % 360 + 360) % 360;
+    eclLons[10] = chirLon;
+
+    // Retrograde detection: compare position tomorrow
+    const dateTomorrow = new Date(date.getTime() + 86400000);
+    const retrograde = [];
+    for (let i = 0; i < 10; i++) {
+      const body = BODY_MAP[i];
+      if (!body || i === 0 || i === 1) { retrograde.push(false); continue; }
+      try {
+        const lonTomorrow = ((Astronomy.EclipticLongitude(body, dateTomorrow) % 360) + 360) % 360;
+        const lonToday = eclLons[i];
+        let diff = (((lonTomorrow % 360) + 360) % 360) - lonToday;
+        if (diff > 180) diff -= 360;
+        if (diff < -180) diff += 360;
+        retrograde.push(diff < 0);
+      } catch(e) { retrograde.push(false); }
+    }
+    retrograde[10] = false; // Chiron
+    retrograde[11] = true;  // Mean node always "retrograde" by convention
+    retrograde[12] = false; // Lilith
+
+    // House calculation using Placidus
+    // astronomy-engine: Astronomy.SiderealTime(date) → GAST in hours
+    let cusps = null;
+    if (latStr && lonStr) {
+      cusps = calcPlacidusHouses(date, lat, lon, T);
+      window._lastCusps = cusps;
+    }
+
+    // Assign to planetData
+    PLANETS_DEF.forEach((p, i) => {
+      const elon = eclLons[i];
+      if (elon === undefined || isNaN(elon)) return;
+      const sign = Math.floor(elon / 30) % 12;
+      const deg  = Math.round((elon % 30) * 100) / 100;
+      const house = cusps ? whichHouseCusp(elon, cusps) : 1;
+      planetData[i] = { sign, deg, house, retro: retrograde[i] || false };
+    });
+
+    if (cusps) {
+      const al = cusps[1], ml = cusps[10];
+      planetData[13] = {sign:Math.floor(al/30)%12, deg:+(al%30).toFixed(2), house:1,  retro:false};
+      planetData[14] = {sign:Math.floor(ml/30)%12, deg:+(ml%30).toFixed(2), house:10, retro:false};
+    }
+    buildPlanetEntries();
+    buildDignityDisplay();
+    updateBadge();
+    // Auto-calculate aspects from new positions
+    calcAspects();
+    // Reset charts so they rebuild with new data
+    Object.keys(charts).forEach(k => { if(charts[k]) { charts[k].destroy(); charts[k]=null; } });
+    update();
+
+    const tz_label = 'UTC+' + tzGuess;
+    status.style.color = '#7EC99A';
+    status.textContent = `✓ Berechnet für ${date.toISOString().slice(0,16)} UTC (${tz_label} erkannt)${cusps ? ' · Häuser: Placidus' : ' · Koordinaten für Häuser eingeben'}`;
+
+  } catch(e) {
+    status.style.color = '#C97070';
+    const msg = e && e.message ? e.message : String(e);
+    status.textContent = '✗ Fehler: ' + msg;
+    console.error('Ephemeris error:', e);
+  } finally {
+    btn.textContent = '✦ Planetenpos. automatisch berechnen';
+    btn.disabled = false;
+  }
+}
+
+function calcPlacidusHouses(date, lat, lon, T) {
+  // GAST from astronomy-engine
+  const gast = Astronomy.SiderealTime(date); // in hours
+  const lst  = ((gast * 15 + lon) % 360 + 360) % 360; // Local Sidereal Time in degrees
+  const eps  = 23.439291111 - 0.013004167*T; // obliquity
+  const epsR = eps * Math.PI/180;
+  const latR = lat * Math.PI/180;
+  const lstR = lst * Math.PI/180;
+
+  // MC
+  const mc = ((Math.atan2(Math.sin(lstR), Math.cos(lstR)*Math.cos(epsR)) * 180/Math.PI) + 360) % 360;
+
+  // ASC
+  const tanASC = Math.cos(lstR) / -(Math.sin(lstR)*Math.cos(epsR) + Math.tan(latR)*Math.sin(epsR));
+  let asc = (Math.atan(tanASC) * 180/Math.PI + 360) % 360;
+  // Quadrant correction for ASC
+  if (lst <= 180) asc = (asc + 180) % 360;
+
+  const cusps = {};
+  cusps[10] = mc;
+  cusps[1]  = asc;
+  cusps[4]  = (mc + 180) % 360;
+  cusps[7]  = (asc + 180) % 360;
+
+  // Intermediate houses by trisection (approximate Placidus)
+  function interp(from, to, frac) {
+    let diff = (to - from + 360) % 360;
+    if (diff > 180) diff -= 360;
+    return (from + diff * frac + 360) % 360;
+  }
+  cusps[11] = interp(cusps[10], cusps[1], 1/3);
+  cusps[12] = interp(cusps[10], cusps[1], 2/3);
+  cusps[2]  = interp(cusps[1],  cusps[4], 1/3);
+  cusps[3]  = interp(cusps[1],  cusps[4], 2/3);
+  cusps[5]  = interp(cusps[4],  cusps[7], 1/3);
+  cusps[6]  = interp(cusps[4],  cusps[7], 2/3);
+  cusps[8]  = interp(cusps[7],  cusps[10], 1/3);
+  cusps[9]  = interp(cusps[7],  cusps[10], 2/3);
+
+  return cusps;
+}
+
+function whichHouseCusp(lon, cusps) {
+  for (let h = 1; h <= 12; h++) {
+    const next = h === 12 ? cusps[1] : cusps[h+1];
+    const cur  = cusps[h];
+    let diff = (next - cur + 360) % 360;
+    let fromCur = (lon - cur + 360) % 360;
+    if (fromCur < diff) return h;
+  }
+  return 1;
+}
+
+
+// ══════════════════════════════════════════════════════════════════
+// SAVE / LOAD HOROSKOPE
+// ══════════════════════════════════════════════════════════════════
+const STORAGE_KEY = 'horoskop_synthese_charts';
+
+// Storage: localStorage + in-memory mirror (always in sync)
+let _savedCharts = [];
+let _useLocalStorage = false;
+
+(function initStorage() {
+  try {
+    localStorage.setItem('_lsTest', '1');
+    localStorage.removeItem('_lsTest');
+    _useLocalStorage = true;
+    // Load existing saved charts on startup
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) _savedCharts = JSON.parse(raw);
+  } catch(e) {
+    _useLocalStorage = false;
+  }
+})();
+
+function getAllSaved() {
+  return _savedCharts;
+}
+
+function setAllSaved(charts) {
+  _savedCharts = charts;
+  if (_useLocalStorage) {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(charts)); }
+    catch(e) { console.warn('localStorage write failed:', e); }
+  }
+}
+
+function currentChartState() {
+  return {
+    id: Date.now(),
+    savedAt: new Date().toLocaleString('de-CH'),
+    name:  document.getElementById('pName').value  || 'Unbekannt',
+    date:  document.getElementById('pDate').value  || '',
+    time:  document.getElementById('pTime').value  || '',
+    place: document.getElementById('pPlace').value || '',
+    lat:   document.getElementById('pLat').value   || '',
+    lon:   document.getElementById('pLon').value   || '',
+    type:  document.getElementById('pType').value  || 'Radix',
+    houseSystem: document.getElementById('pHouse').value || 'Placidus',
+    tz:    document.getElementById('pTZ')   ? document.getElementById('pTZ').value   : '1',
+    dst:   document.getElementById('pDST')  ? document.getElementById('pDST').value  : '0',
+    planetData: JSON.parse(JSON.stringify(planetData)),
+    aspectList: JSON.parse(JSON.stringify(aspectList)),
+    pW: [...pW],
+    aW: [...aW],
+    flags: {...flags},
+  };
+}
+
+function saveCurrentChart() {
+  const state = currentChartState();
+  if (!state.name) state.name = 'Unbekannt';
+  const all = getAllSaved();
+  const existing = all.findIndex(c => c.name === state.name && c.date === state.date);
+  if (existing >= 0) {
+    all[existing] = state;
+  } else {
+    all.unshift(state);
+  }
+  setAllSaved(all);
+  // Open panel and show saved list
+  const overlay = document.getElementById('savedOverlay');
+  if (overlay) overlay.classList.add('open');
+  renderSavedList();
+  // Update header badge
+  updateSaveBadge();
+  // Show status in panel
+  const info = document.getElementById('storageInfo');
+  if (info) {
+    info.style.color = '#4AB87A';
+    info.textContent = `✓ "${state.name}" gespeichert — ${getAllSaved().length} Horoskop(e)`;
+  }
+  // Force re-render after short delay to ensure DOM is ready
+  setTimeout(() => renderSavedList(), 50);
+}
+
+function updateSaveBadge() {
+  const n = getAllSaved().length;
+  const btn = document.querySelector('[onclick="toggleSavedPanel()"][title]');
+  if (btn) btn.textContent = `📂 Meine Horoskope (${n})`;
+}
+
+function loadChart(id) {
+  const all = getAllSaved();
+  const chart = all.find(c => c.id === id);
+  if (!chart) return;
+
+  // Restore person fields
+  document.getElementById('pName').value  = chart.name  || '';
+  document.getElementById('pDate').value  = chart.date  || '';
+  document.getElementById('pTime').value  = chart.time  || '';
+  document.getElementById('pPlace').value = chart.place || '';
+  document.getElementById('pLat').value   = chart.lat   || '';
+  document.getElementById('pLon').value   = chart.lon   || '';
+  document.getElementById('pType').value  = chart.type  || 'Radix';
+  document.getElementById('pHouse').value = chart.houseSystem || 'Placidus';
+  if (document.getElementById('pTZ'))  document.getElementById('pTZ').value  = chart.tz  || '1';
+  if (document.getElementById('pDST')) document.getElementById('pDST').value = chart.dst || '0';
+
+  // Restore planet data
+  if (chart.planetData) chart.planetData.forEach((d,i) => { planetData[i] = d; });
+  if (chart.aspectList) { aspectList.length=0; chart.aspectList.forEach(a=>aspectList.push(a)); }
+  if (chart.pW) chart.pW.forEach((v,i) => { pW[i] = v; });
+  if (chart.aW) chart.aW.forEach((v,i) => { aW[i] = v; });
+  if (chart.flags) Object.assign(flags, chart.flags);
+
+  // Rebuild UI
+  planetData[13] = {sign:0, deg:22.73, house:1,  retro:false}; // AC Widder 22°44'
+  planetData[14] = {sign:9, deg:28.65, house:10, retro:false}; // MC Steinbock 28°39'
+  buildPlanetEntries();
+  buildDignityDisplay();
+  buildAspectEntries();
+  buildSliders('psliders', PLANETS_DEF, pW, update);
+  buildSliders('asliders', ASP_DEFS.map(a=>a.name), aW, update);
+  // Restore toggle states
+  document.querySelectorAll('.tog input').forEach(cb => {
+    const key = cb.dataset.key;
+    if (key && chart.flags && chart.flags[key] !== undefined) {
+      cb.checked = chart.flags[key];
+      cb.closest('.tog').classList.toggle('on', chart.flags[key]);
+    }
+  });
+  updateBadge();
+  Object.keys(charts).forEach(k => { if(charts[k]){charts[k].destroy();charts[k]=null;} });
+  // Auto-recalculate aspects and update everything
+  if (aspectList.length === 0) calcAspects();
+  update();
+  buildAspectEntries();
+  toggleSavedPanel();
+  showNotif(`✓ "${chart.name}" geladen`);
+  switchTab('eingabe');
+}
+
+function deleteChart(id) {
+  const all = getAllSaved();
+  const chart = all.find(c => c.id === id);
+  if (!chart) return;
+  // Use custom confirm via notification + two-step delete
+  if (!chart._confirmDelete) {
+    chart._confirmDelete = true;
+    setAllSaved(all); // save flag
+    renderSavedList();
+    showNotif(`Nochmals klicken um "${chart.name}" zu löschen`);
+    return;
+  }
+  setAllSaved(all.filter(c => c.id !== id));
+  renderSavedList();
+  showNotif(`"${chart.name}" gelöscht`);
+}
+
+function renderSavedList() {
+  const list = document.getElementById('savedList');
+  if (!list) { console.error('savedList element not found!'); return; }
+  const all = getAllSaved();
+  console.log('renderSavedList: found', all.length, 'charts');
+  if (!all.length) {
+    list.innerHTML = '<div class="saved-empty">Noch keine Horoskope gespeichert.<br>Klicke unten auf „Speichern".</div>';
+    return;
+  }
+  list.innerHTML = '';
+  all.forEach(chart => {
+    const div = document.createElement('div'); div.className = 'saved-item';
+    div.innerHTML = `
+      <div class="si-name">${chart.name}</div>
+      <div class="si-meta">${chart.date}${chart.time?' · '+chart.time:''}${chart.place?' · '+chart.place:''}</div>
+      <div class="si-meta" style="font-size:10px;color:#2A5070;margin-top:1px;">gespeichert: ${chart.savedAt}</div>
+      <div class="si-actions">
+        <button class="si-btn si-load" onclick="loadChart(${chart.id})">↑ Laden</button>
+        <button class="si-btn si-del"  onclick="deleteChart(${chart.id})">✕ Löschen</button>
+      </div>`;
+    list.appendChild(div);
+  });
+}
+
+function toggleSavedPanel() {
+  const overlay = document.getElementById('savedOverlay');
+  if (!overlay) { alert('Panel nicht gefunden!'); return; }
+  overlay.classList.toggle('open');
+  if (overlay.classList.contains('open')) {
+    renderSavedList();
+    const info = document.getElementById('storageInfo');
+    if (info) {
+      if (_useLocalStorage) {
+        info.style.color = '#4AB87A';
+        info.textContent = '✓ Speicher: Browser localStorage aktiv';
+      } else {
+        info.style.color = '#E0A030';
+        info.textContent = '⚠ Nur Sitzungsspeicher — JSON Export empfohlen';
+      }
+    }
+  }
+}
+
+function showNotif(msg) {
+  const n = document.getElementById('notif');
+  n.textContent = msg; n.classList.add('show');
+  setTimeout(() => n.classList.remove('show'), 2500);
+}
+
+function exportAllCharts() {
+  const all = getAllSaved();
+  if (!all.length) { showNotif('Keine Horoskope zum Exportieren'); return; }
+  const blob = new Blob([JSON.stringify(all, null, 2)], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'horoskope_' + new Date().toISOString().slice(0,10) + '.json';
+  a.click(); URL.revokeObjectURL(a.href);
+  showNotif(`✓ ${all.length} Horoskop(e) exportiert`);
+}
+
+function importCharts(event) {
+  const file = event.target.files[0]; if (!file) return;
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const data = JSON.parse(e.target.result);
+      if (!Array.isArray(data)) throw new Error('Ungültiges Format');
+      const existing = getAllSaved();
+      // Merge — avoid duplicates by id
+      const existingIds = new Set(existing.map(c=>c.id));
+      const newOnes = data.filter(c => !existingIds.has(c.id));
+      setAllSaved([...newOnes, ...existing]);
+      renderSavedList();
+      showNotif(`✓ ${newOnes.length} Horoskop(e) importiert`);
+    } catch(err) {
+      showNotif('✗ Fehler: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+  event.target.value = ''; // reset file input
+}
+
+// Close panel when clicking outside
+document.addEventListener('click', e => {
+  const overlay = document.getElementById('savedOverlay');
+  const trigger = document.querySelector('.save-trigger');
+  const hdrBtn = document.querySelector('[title="Gespeicherte Horoskope"]');
+  const saveBtn = document.querySelector('[title="Aktuelles Horoskop speichern"]');
+  if (overlay && overlay.classList.contains('open')) {
+    const panel = document.getElementById('savedPanel');
+    const clickedOutside = !panel.contains(e.target) &&
+      !(trigger && trigger.contains(e.target)) &&
+      !(hdrBtn && hdrBtn.contains(e.target)) &&
+      !(saveBtn && saveBtn.contains(e.target));
+    if (clickedOutside) overlay.classList.remove('open');
+  }
+});
+
+
+// ══════════════════════════════════════════════════════════════════
+// TRANSITE
+// ══════════════════════════════════════════════════════════════════
+
+let transitData = []; // [{idx, lon, sign, deg, retro}]
+let transitAspects = []; // [{tPlanet, rPlanet, type, orb, exact}]
+let transitChart = null;
+
+const ASP_COLORS = {
+  0:'#F0C040', // Konj — gold
+  1:'#E05555', // Opp  — red
+  2:'#4AB87A', // Trig — green
+  3:'#E05555', // Quad — red
+  4:'#5BA8D8', // Sext — blue
+  5:'#888',    // Quin — grey
+  6:'#888',    // Half — grey
+  7:'#888',    // Sesq — grey
+};
+
+function calcTransits() {
+  const dateStr = document.getElementById('tDate').value.trim();
+  const timeStr = document.getElementById('tTime').value.trim() || '12:00';
+  const tz = parseFloat(document.getElementById('tTZ').value) || 1;
+  const range = parseInt(document.getElementById('tRange').value) || 0;
+  const status = document.getElementById('transitStatus');
+
+  if (!dateStr) { status.textContent = '⚠ Bitte Transit-Datum eingeben.'; return; }
+  if (typeof Astronomy === 'undefined') { status.textContent = '⚠ Ephemeride nicht verfügbar.'; return; }
+
+  const date = parseDate(dateStr, timeStr, tz);
+  if (!date) { status.textContent = '⚠ Datum nicht erkannt (TT.MM.JJJJ).'; return; }
+
+  status.textContent = 'Berechne...';
+
+  const BODY_MAP = ['Sun','Moon','Mercury','Venus','Mars','Jupiter','Saturn','Uranus','Neptune','Pluto',null,null,null];
+
+  // Calculate transit positions
+  transitData = PLANETS_DEF.map((p, i) => {
+    const body = BODY_MAP[i];
+    if (!body) {
+      // Chiron, Node, Lilith — use formulas
+      const jd = date.getTime()/86400000 + 2440587.5;
+      const T = (jd - 2451545.0) / 36525.0;
+      let lon = 0;
+      if (i === 10) { // Chiron
+        const chirPeriJD = 2450083.0;
+        const chirPeriod = 50.42 * 365.25;
+        const chirM = ((jd - chirPeriJD) * 360.0 / chirPeriod % 360 + 360) % 360;
+        const chirEq = (2*0.3816)*Math.sin(chirM*Math.PI/180)*180/Math.PI;
+        lon = ((chirM + chirEq + 209.0) % 360 + 360) % 360;
+      } else if (i === 11) { // Node
+        lon = ((125.0445479 - 1934.1362608*T + 0.0020754*T*T) % 360 + 360) % 360;
+      } else if (i === 12) { // Lilith
+        lon = ((83.3532465 + 4069.0137287*T) % 360 + 360) % 360;
+      }
+      const sign = Math.floor(lon/30)%12;
+      const deg = Math.round((lon%30)*100)/100;
+      return {idx:i, lon, sign, deg, retro:i===11};
+    }
+    try {
+      const lon = ((Astronomy.EclipticLongitude(body, date)%360)+360)%360;
+      // Retrograde: compare with tomorrow
+      const tomorrow = new Date(date.getTime()+86400000);
+      const lonT = ((Astronomy.EclipticLongitude(body, tomorrow)%360)+360)%360;
+      let diff = lonT - lon; if(diff>180) diff-=360; if(diff<-180) diff+=360;
+      const retro = diff < 0;
+      const sign = Math.floor(lon/30)%12;
+      const deg = Math.round((lon%30)*100)/100;
+      return {idx:i, lon, sign, deg, retro};
+    } catch(e) { return {idx:i, lon:0, sign:0, deg:0, retro:false}; }
+  });
+
+  // Calculate transit ↔ radix aspects
+  transitAspects = [];
+  const maxOrbs = [10,10,8,8,6,4,3,3]; // per aspect type
+
+  transitData.forEach((tP, ti) => {
+    planetData.forEach((rP, ri) => {
+      const rLon = rP.sign*30 + rP.deg;
+      let diff = Math.abs(tP.lon - rLon);
+      if (diff > 180) diff = 360 - diff;
+      ASP_DEFS.forEach((asp, ai) => {
+        const orb = Math.abs(diff - asp.angle);
+        const maxOrb = maxOrbs[ai] || 8;
+        if (orb <= maxOrb) {
+          const strength = Math.round((1 - orb/maxOrb) * 100);
+          transitAspects.push({
+            tPlanet: ti, rPlanet: ri,
+            type: ai, orb: Math.round(orb*100)/100,
+            strength, exact: orb < 1.0
+          });
+        }
+      });
+    });
+  });
+
+  // Sort by strength
+  transitAspects.sort((a,b) => b.strength - a.strength);
+
+  // Build timeline if range > 0
+  let timeline = [];
+  if (range > 0) {
+    timeline = buildTimeline(date, range, BODY_MAP);
+  }
+
+  renderTransitResults(timeline);
+  renderTransitRadar();
+
+  status.style.color = '#4AB87A';
+  status.textContent = `✓ ${transitAspects.length} Aspekte gefunden · ${transitData.filter(t=>t.retro).length} retrograd`;
+  // Auto-refresh horoskop if transit overlay is active
+  if (document.getElementById('chkTransitOverlay')?.checked ||
+      document.getElementById('chkTransitAsp')?.checked ||
+      document.getElementById('chkTransitList')?.checked) {
+    drawRadixWithTransits();
+  }
+}
+
+function buildTimeline(startDate, days, BODY_MAP) {
+  const events = [];
+  const slowPlanets = [4,5,6,7,8,9]; // Mars–Pluto (skip fast ones for perf)
+  const stepDays = days > 90 ? 3 : 1;
+
+  for (let d = 0; d <= days; d += stepDays) {
+    const date = new Date(startDate.getTime() + d*86400000);
+    slowPlanets.forEach(ti => {
+      const body = BODY_MAP[ti];
+      if (!body) return;
+      try {
+        const lon = ((Astronomy.EclipticLongitude(body, date)%360)+360)%360;
+        planetData.forEach((rP, ri) => {
+          const rLon = rP.sign*30 + rP.deg;
+          let diff = Math.abs(lon - rLon);
+          if (diff > 180) diff = 360 - diff;
+          // Only exact aspects (orb < 1°)
+          ASP_DEFS.slice(0,5).forEach((asp, ai) => {
+            const orb = Math.abs(diff - asp.angle);
+            if (orb < 1.0) {
+              // Check not already added nearby
+              const key = `${ti}-${ri}-${ai}`;
+              const last = events.find(e => e.key === key);
+              if (!last || (date - last.date) > 5*86400000) {
+                events.push({
+                  key, date,
+                  dateStr: date.toLocaleDateString('de-CH', {day:'2-digit',month:'2-digit',year:'numeric'}),
+                  tPlanet: ti, rPlanet: ri,
+                  type: ai, orb: Math.round(orb*100)/100
+                });
+              }
+            }
+          });
+        });
+      } catch(e) {}
+    });
+  }
+  return events.sort((a,b) => a.date - b.date).slice(0, 40);
+}
+
+function renderTransitResults(timeline) {
+  const SIGNS = ['Widder','Stier','Zwillinge','Krebs','Löwe','Jungfrau','Waage','Skorpion','Schütze','Steinbock','Wassermann','Fische'];
+
+  // Left panel list
+  const list = document.getElementById('transitList');
+  if (!list) return;
+  if (!transitAspects.length) { list.innerHTML = '<span style="color:#3A5A7A;">Keine Aspekte gefunden.</span>'; return; }
+
+  list.innerHTML = '';
+  transitAspects.slice(0, 25).forEach(a => {
+    const tP = PLANETS_DEF[a.tPlanet];
+    const rP = PLANETS_DEF[a.rPlanet];
+    const asp = ASP_DEFS[a.type];
+    const col = ASP_COLORS[a.type] || '#888';
+    const row = document.createElement('div'); row.className = 'transit-row';
+    row.innerHTML = `
+      <span class="tr-planets">${tP.sym}→${rP.sym} ${rP.name}</span>
+      <span class="tr-asp" style="color:${col}">${asp.name}</span>
+      <div class="tr-bar-bg"><div class="tr-bar" style="width:${a.strength}%;background:${col}"></div></div>
+      <span class="tr-orb">${a.orb.toFixed(1)}°</span>
+      ${a.exact ? '<span class="tr-exact">exakt</span>' : '<span class="tr-exact"></span>'}`;
+    list.appendChild(row);
+  });
+
+  // Right panel table
+  const tableRight = document.getElementById('transitTableRight');
+  if (tableRight) {
+    tableRight.innerHTML = '';
+    // Group by transit planet
+    const grouped = {};
+    transitAspects.forEach(a => {
+      const key = a.tPlanet;
+      if (!grouped[key]) grouped[key] = [];
+      grouped[key].push(a);
+    });
+    Object.entries(grouped).slice(0,8).forEach(([ti, aspects]) => {
+      const tP = PLANETS_DEF[ti];
+      const tPos = transitData[ti];
+      const hdr = document.createElement('div'); hdr.className = 'tr-section';
+      hdr.textContent = `${tP.sym} ${tP.name} in ${SIGNS[tPos.sign]} ${tPos.deg.toFixed(1)}°${tPos.retro?' ℞':''}`;
+      tableRight.appendChild(hdr);
+      aspects.slice(0,4).forEach(a => {
+        const rP = PLANETS_DEF[a.rPlanet];
+        const asp = ASP_DEFS[a.type];
+        const col = ASP_COLORS[a.type] || '#888';
+        const row = document.createElement('div'); row.className = 'transit-row';
+        row.innerHTML = `
+          <span class="tr-planets">→ ${rP.sym} ${rP.name}</span>
+          <span class="tr-asp" style="color:${col}">${asp.name}</span>
+          <div class="tr-bar-bg"><div class="tr-bar" style="width:${a.strength}%;background:${col}"></div></div>
+          <span class="tr-orb">${a.orb.toFixed(1)}°</span>
+          ${a.exact ? '<span class="tr-exact">exakt</span>' : '<span class="tr-exact"></span>'}`;
+        tableRight.appendChild(row);
+      });
+    });
+  }
+
+  // Timeline
+  const tlPanel = document.getElementById('timelinePanel');
+  if (tlPanel) {
+    if (!timeline.length) {
+      tlPanel.innerHTML = '<span style="color:#3A5A7A;">Nur einzelnes Datum gewählt.</span>';
+    } else {
+      tlPanel.innerHTML = '';
+      timeline.forEach(ev => {
+        const tP = PLANETS_DEF[ev.tPlanet];
+        const rP = PLANETS_DEF[ev.rPlanet];
+        const asp = ASP_DEFS[ev.type];
+        const col = ASP_COLORS[ev.type] || '#888';
+        const row = document.createElement('div'); row.className = 'timeline-item';
+        row.innerHTML = `
+          <span class="tl-date">${ev.dateStr}</span>
+          <span class="tl-event">${tP.sym} <span style="color:${col}">${asp.name}</span> ${rP.sym} ${rP.name}</span>
+          <span class="tl-orb">${ev.orb.toFixed(1)}°</span>`;
+        tlPanel.appendChild(row);
+      });
+    }
+  }
+
+  // Transit panel shown via CSS transit-mode class
+}
+
+function renderTransitRadar() {
+  const res = compute();
+
+  // Calculate transit scores per planet
+  const transitScores = transitData.map((tP, ti) => {
+    let score = PLANETS_DEF[ti].base;
+    transitAspects.filter(a => a.tPlanet === ti).forEach(a => {
+      score += aW[a.type] * (1 - a.orb / (ASP_DEFS[a.type]?.orb||8)) * 0.5;
+    });
+    return Math.max(0, Math.round(score*10)/10);
+  });
+
+  // Color each transit point by dominant aspect quality
+  // tension: Opposition(1), Quadrat(3), Quincunx(5), Halbquadrat(6), Sesquiquadrat(7)
+  // harmony: Trigon(2), Sextil(4)
+  // neutral: Konjunktion(0)
+  const TENSION_TYPES  = new Set([1,3,5,6,7]);
+  const HARMONY_TYPES  = new Set([2,4]);
+
+  const pointColors = PLANETS_DEF.map((p, ti) => {
+    const aspects = transitAspects.filter(a => a.tPlanet === ti);
+    if (!aspects.length) return 'rgba(150,150,150,0.5)'; // no aspects = grey
+
+    // Weight scores
+    let tensionScore = 0, harmonyScore = 0, neutralScore = 0;
+    aspects.forEach(a => {
+      const w = a.strength / 100;
+      if (TENSION_TYPES.has(a.type))      tensionScore  += w;
+      else if (HARMONY_TYPES.has(a.type)) harmonyScore  += w;
+      else                                neutralScore  += w;
+    });
+
+    const total = tensionScore + harmonyScore + neutralScore || 1;
+    const tRatio = tensionScore / total;
+    const hRatio = harmonyScore / total;
+
+    // Mixed colors based on ratio
+    if (tRatio > 0.6)       return '#E05555'; // mostly tension → red
+    if (hRatio > 0.6)       return '#4AB87A'; // mostly harmony → green
+    if (tRatio > hRatio)    return '#E09040'; // slight tension → orange
+    if (hRatio > tRatio)    return '#7EC99A'; // slight harmony → light green
+    return '#C9A84C';                          // balanced → gold
+  });
+
+  const pointRadii = transitScores.map(s => s > 0 ? 5 : 3);
+
+  const labels = PLANETS_DEF.map(p => p.sym + ' ' + p.name);
+
+  if (!transitChart) {
+    transitChart = new Chart(document.getElementById('transitRadar'), {
+      type: 'radar',
+      data: {
+        labels,
+        datasets: [
+          {
+            label: 'Radix',
+            data: res.total,
+            backgroundColor: 'rgba(74,159,213,0.10)',
+            borderColor: '#4A9FD5',
+            borderWidth: 2,
+            pointBackgroundColor: '#4A9FD5',
+            pointRadius: 3,
+            pointHoverRadius: 5,
+          },
+          {
+            label: 'Transite',
+            data: transitScores,
+            backgroundColor: 'rgba(200,200,200,0.08)',
+            borderColor: 'rgba(150,150,150,0.4)',
+            borderWidth: 1.5,
+            pointBackgroundColor: pointColors,
+            pointBorderColor: pointColors,
+            pointRadius: pointRadii,
+            pointHoverRadius: 7,
+            borderDash: [4,3],
+          }
+        ]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                if (ctx.datasetIndex === 1) {
+                  const ti = ctx.dataIndex;
+                  const aspects = transitAspects.filter(a => a.tPlanet === ti);
+                  if (!aspects.length) return ' Keine aktiven Aspekte';
+                  return aspects.slice(0,3).map(a =>
+                    ` ${PLANETS_DEF[a.rPlanet].sym} ${ASP_DEFS[a.type].name} (${a.orb.toFixed(1)}°)`
+                  );
+                }
+                return ` Radix: ${ctx.raw.toFixed(1)}`;
+              }
+            }
+          }
+        },
+        scales: {
+          r: {
+            min: 0,
+            ticks: { stepSize:5, font:{size:9}, color:'#bbb' },
+            pointLabels: { font:{size:9}, color:'#666' },
+            grid: { color:'rgba(0,0,0,0.07)' },
+            angleLines: { color:'rgba(0,0,0,0.07)' }
+          }
+        }
+      }
+    });
+  } else {
+    transitChart.data.datasets[0].data = res.total;
+    transitChart.data.datasets[1].data = transitScores;
+    transitChart.data.datasets[1].pointBackgroundColor = pointColors;
+    transitChart.data.datasets[1].pointBorderColor = pointColors;
+    transitChart.data.datasets[1].pointRadius = pointRadii;
+    transitChart.update();
+  }
+
+  // Add color legend below chart
+  const legendEl = document.getElementById('transitRadarLegend');
+  if (legendEl) {
+    legendEl.innerHTML = `
+      <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:11px;color:#666;margin-top:8px;justify-content:center;">
+        <span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#4A9FD5;margin-right:4px;"></span>Radix</span>
+        <span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#4AB87A;margin-right:4px;"></span>Harmonisch</span>
+        <span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#C9A84C;margin-right:4px;"></span>Gemischt</span>
+        <span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#E09040;margin-right:4px;"></span>Leicht gespannt</span>
+        <span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#E05555;margin-right:4px;"></span>Spannungsvoll</span>
+        <span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#aaa;margin-right:4px;"></span>Kein Aspekt</span>
+      </div>`;
+  }
+}
+
+function renderTransitTab() {
+  const tDate = document.getElementById('tDate');
+  if (!tDate.value) {
+    const now = new Date();
+    tDate.value = String(now.getDate()).padStart(2,'0')+'.'+String(now.getMonth()+1).padStart(2,'0')+'.'+now.getFullYear();
+  }
+}
+
+
+
+function printTransits() {
+  document.body.classList.add('print-transit');
+  // Update title with person name and transit date
+  const title = document.getElementById('transitTitle');
+  if (title) {
+    const name = document.getElementById('displayName').textContent;
+    const tDate = document.getElementById('tDate').value;
+    title.textContent = `Transite · ${name} · ${tDate}`;
+  }
+  window.print();
+  document.body.classList.remove('print-transit');
+}
+
+</script>
+<!-- CHART EXPAND MODAL -->
+<div class="chart-modal" id="chartModal" onclick="closeChartModal(event)">
+  <div class="chart-modal-inner">
+    <h3 id="chartModalTitle">Diagramm</h3>
+    <button class="chart-modal-close" onclick="closeExpandModal()">✕</button>
+    <div class="chart-wrap"><canvas id="chartModalCanvas"></canvas></div>
+  </div>
+</div>
+<script>
+// Chart expand modal
+let expandedChart = null;
+
+function expandChart(chartId, title) {
+  const srcCanvas = document.getElementById(chartId);
+  if (!srcCanvas) return;
+  const srcChart = Chart.getChart(srcCanvas);
+  if (!srcChart) { console.warn('No chart found for', chartId); return; }
+
+  document.getElementById('chartModalTitle').textContent = title;
+  document.getElementById('chartModal').classList.add('open');
+
+  if (expandedChart) { expandedChart.destroy(); expandedChart = null; }
+
+  const modalCanvas = document.getElementById('chartModalCanvas');
+  // Deep clone config
+  const cfg = {
+    type: srcChart.config.type,
+    data: JSON.parse(JSON.stringify(srcChart.config.data)),
+    options: JSON.parse(JSON.stringify(srcChart.config.options || {}))
+  };
+
+  // Restore array properties lost in JSON clone (transit radar point colors)
+  if (chartId === 'transitRadar' && srcChart.data.datasets[1]) {
+    cfg.data.datasets[1].pointBackgroundColor = srcChart.data.datasets[1].pointBackgroundColor;
+    cfg.data.datasets[1].pointBorderColor      = srcChart.data.datasets[1].pointBorderColor;
+    cfg.data.datasets[1].pointRadius           = srcChart.data.datasets[1].pointRadius;
+  }
+
+  cfg.options.responsive = true;
+  cfg.options.maintainAspectRatio = false;
+  // Larger fonts in modal
+  if (cfg.options.scales && cfg.options.scales.r) {
+    cfg.options.scales.r.pointLabels = {font:{size:14}, color:'#555'};
+    cfg.options.scales.r.ticks = {stepSize:5, font:{size:11}, color:'#aaa'};
+  }
+  if (cfg.options.scales && cfg.options.scales.x) {
+    cfg.options.scales.x.ticks = {font:{size:12}, color:'#666'};
+  }
+  if (cfg.options.scales && cfg.options.scales.y) {
+    cfg.options.scales.y.ticks = {font:{size:12}, color:'#666'};
+  }
+  if (cfg.options.plugins && cfg.options.plugins.legend) {
+    cfg.options.plugins.legend.labels = {font:{size:13}};
+  }
+
+  expandedChart = new Chart(modalCanvas, cfg);
+}
+
+function closeExpandModal() {
+  document.getElementById('chartModal').classList.remove('open');
+  if (expandedChart) { expandedChart.destroy(); expandedChart = null; }
+}
+
+function closeChartModal(e) {
+  if (e.target === document.getElementById('chartModal')) closeExpandModal();
+}
+
+</script>
+<script>
+
+// ══════════════════════════════════════════════════════════════════
+// RADIX HOROSKOP ZEICHNUNG
+// ══════════════════════════════════════════════════════════════════
+
+const SIGN_SYMBOLS = ['♈','♉','♊','♋','♌','♍','♎','♏','♐','♑','♒','♓'];
+const SIGN_COLORS  = [
+  '#E05555','#8B6914','#4A9FD5','#4AB87A',
+  '#E05555','#8B6914','#4A9FD5','#4AB87A',
+  '#E05555','#8B6914','#4A9FD5','#4AB87A'
+];
+const PLANET_SYMBOLS_SVG = ['☉','☽','☿','♀','♂','♃','♄','⛢','♆','♇','⚷','☊','⊗'];
+
+const ASP_LINE_COLORS = {
+  0:'#C9A84C', // Konj gold
+  1:'#E05555', // Opp red
+  2:'#4AB87A', // Trig green
+  3:'#E05555', // Quad red
+  4:'#4A9FD5', // Sext blue
+  5:'#999',    // Quin grey
+  6:'#999',
+  7:'#999',
+};
+
+function degToRad(d) { return d * Math.PI / 180; }
+
+// Convert ecliptic longitude to SVG angle
+// In a horoscope wheel: ASC is on the left (180°), goes counter-clockwise
+function eclToAngle(lon, ascLon) {
+  // Rotate so ASC is at 180° (left side), counter-clockwise
+  return degToRad(180 - (lon - ascLon));
+}
+
+function polarToXY(cx, cy, r, angle) {
+  return {
+    x: cx + r * Math.cos(angle),
+    y: cy + r * Math.sin(angle)
+  };
+}
+
+function drawRadix() {
+  const container = document.getElementById('radixSvgContainer');
+  if (!container) return;
+
+  const showAsp   = document.getElementById('chkAspLines')?.checked !== false;
+  const showNames = document.getElementById('chkPlanetNames')?.checked !== false;
+  const showHouse = document.getElementById('chkHouseNr')?.checked !== false;
+
+  const expand = window._expandMode;
+  const scale = expand ? 1.4 : 1.0;
+  const W = expand ? 1016 : 720;
+  const H = W;
+  const cx = W/2, cy = H/2;
+  const R = {
+    outer:    Math.round(290*scale),
+    sign:     Math.round(265*scale),
+    signInner:Math.round(230*scale),
+    house:    Math.round(225*scale),
+    houseInner:Math.round(170*scale),
+    planet:   Math.round(155*scale),
+    inner:    Math.round(80*scale),
+    asp:      Math.round(85*scale),
+  };
+
+  // Get ASC longitude
+  // ASC from stored Placidus cusps (calculated during ephemeris run)
+  // Get ASC from stored cusps (set after ephemeris calculation)
+  let ascDeg = window._lastCusps ? window._lastCusps[1] : 22.73;
+  
+  // Build SVG
+  let svg = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" 
+    style="width:100%;height:auto;max-height:640px;font-family:'Jost',sans-serif;" overflow="visible">
+  <defs>
+    <filter id="shadow"><feDropShadow dx="0" dy="1" stdDeviation="2" flood-opacity="0.15"/></filter>
+  </defs>`;
+
+  // Background
+  svg += `<circle cx="${cx}" cy="${cy}" r="${R.outer}" fill="white" stroke="#C8D8E8" stroke-width="1.5"/>`;
+
+  // Sign band (outer ring)
+  svg += `<circle cx="${cx}" cy="${cy}" r="${R.sign}" fill="none" stroke="#C8D8E8" stroke-width="0.5"/>`;
+  svg += `<circle cx="${cx}" cy="${cy}" r="${R.signInner}" fill="none" stroke="#C8D8E8" stroke-width="1"/>`;
+
+  // Draw 12 sign segments
+  for (let s = 0; s < 12; s++) {
+    const lon1 = s * 30;
+    const lon2 = (s + 1) * 30;
+    const a1 = eclToAngle(lon1, ascDeg);
+    const a2 = eclToAngle(lon2, ascDeg);
+    const p1o = polarToXY(cx,cy,R.outer,a1);
+    const p1i = polarToXY(cx,cy,R.signInner,a1);
+    const p2o = polarToXY(cx,cy,R.outer,a2);
+    const p2i = polarToXY(cx,cy,R.signInner,a2);
+
+    // Colored segment background
+    const mid = eclToAngle(lon1+15, ascDeg);
+    const col = SIGN_COLORS[s];
+    const alpha = s%2===0 ? '18' : '0C';
+    svg += `<path d="M${p1i.x.toFixed(1)},${p1i.y.toFixed(1)} 
+      L${p1o.x.toFixed(1)},${p1o.y.toFixed(1)} 
+      A${R.outer},${R.outer} 0 0,0 ${p2o.x.toFixed(1)},${p2o.y.toFixed(1)}
+      L${p2i.x.toFixed(1)},${p2i.y.toFixed(1)}
+      A${R.signInner},${R.signInner} 0 0,1 ${p1i.x.toFixed(1)},${p1i.y.toFixed(1)}" 
+      fill="${col}${alpha}" stroke="none"/>`;
+
+    // Sign separator line
+    svg += `<line x1="${p1i.x.toFixed(1)}" y1="${p1i.y.toFixed(1)}" 
+      x2="${p1o.x.toFixed(1)}" y2="${p1o.y.toFixed(1)}" 
+      stroke="#C8D8E8" stroke-width="0.5"/>`;
+
+    // Sign symbol
+    const symPos = polarToXY(cx, cy, (R.sign+R.signInner)/2, mid);
+    svg += `<text x="${symPos.x.toFixed(1)}" y="${symPos.y.toFixed(1)}" 
+      text-anchor="middle" dominant-baseline="central"
+      font-size="${expand?20:14}" fill="${col}" opacity="0.85">${SIGN_SYMBOLS[s]}</text>`;
+  }
+
+  // House ring
+  svg += `<circle cx="${cx}" cy="${cy}" r="${R.house}" fill="none" stroke="#B0C4D8" stroke-width="0.5"/>`;
+  svg += `<circle cx="${cx}" cy="${cy}" r="${R.houseInner}" fill="none" stroke="#B0C4D8" stroke-width="0.5"/>`;
+
+  // Draw house cusps — approximate from ASC
+  // Compute cusps from planetData positions
+  // Use trisection approximation (same as in calcPlacidusHouses)
+  // We need the stored cusps — let's approximate from ASC
+  const houses = computeDisplayCusps(ascDeg);
+
+  for (let h = 1; h <= 12; h++) {
+    const cuspLon = houses[h];
+    const angle = eclToAngle(cuspLon, ascDeg);
+    const po = polarToXY(cx, cy, R.house, angle);
+    const pi = polarToXY(cx, cy, R.houseInner, angle);
+
+    const isAxis = [1,4,7,10].includes(h);
+    svg += `<line x1="${pi.x.toFixed(1)}" y1="${pi.y.toFixed(1)}" 
+      x2="${po.x.toFixed(1)}" y2="${po.y.toFixed(1)}" 
+      stroke="${isAxis?'#3A6A9A':'#B0C4D8'}" stroke-width="${isAxis?1.5:0.8}"/>`;
+
+    // Extend axes to center
+    if (isAxis) {
+      const pc = polarToXY(cx, cy, R.inner+5, angle);
+      svg += `<line x1="${pc.x.toFixed(1)}" y1="${pc.y.toFixed(1)}" 
+        x2="${pi.x.toFixed(1)}" y2="${pi.y.toFixed(1)}" 
+        stroke="#3A6A9A" stroke-width="1" stroke-dasharray="3,3"/>`;
+    }
+
+    // House number
+    if (showHouse) {
+      const mid2Lon = cuspLon + (houses[h%12+1] - cuspLon + 360)%360 / 2;
+      const midA = eclToAngle(mid2Lon, ascDeg);
+      const numPos = polarToXY(cx, cy, (R.house+R.houseInner)/2, midA);
+      svg += `<text x="${numPos.x.toFixed(1)}" y="${numPos.y.toFixed(1)}" 
+        text-anchor="middle" dominant-baseline="central"
+        font-size="${expand?14:10}" fill="#5A8FAF" font-weight="400">${h}</text>`;
+    }
+  }
+
+  // ASC/DSC/MC/IC labels
+  const axisLabels = [{h:1,lbl:'AC'},{h:4,lbl:'IC'},{h:7,lbl:'DC'},{h:10,lbl:'MC'}];
+  axisLabels.forEach(({h,lbl}) => {
+    const angle = eclToAngle(houses[h], ascDeg);
+    const lpos = polarToXY(cx, cy, R.house+12, angle);
+    svg += `<text x="${lpos.x.toFixed(1)}" y="${lpos.y.toFixed(1)}" 
+      text-anchor="middle" dominant-baseline="central"
+      font-size="${expand?14:10}" fill="#3A6A9A" font-weight="500">${lbl}</text>`;
+  });
+
+  // Inner circle
+  svg += `<circle cx="${cx}" cy="${cy}" r="${R.inner}" fill="#F8FAFC" stroke="#C8D8E8" stroke-width="1"/>`;
+
+  // Aspect lines
+  if (showAsp && aspectList.length) {
+    const drawnPairs = new Set();
+    aspectList
+      .filter(a => a.orb <= 8 && a.type <= 4) // only major aspects
+      .sort((a,b) => a.orb - b.orb) // tightest first
+      .slice(0, 30)
+      .forEach(a => {
+        const key = [Math.min(a.p1,a.p2), Math.max(a.p1,a.p2), a.type].join('-');
+        if (drawnPairs.has(key)) return;
+        drawnPairs.add(key);
+
+        const lon1 = planetData[a.p1].sign*30 + planetData[a.p1].deg;
+        const lon2 = planetData[a.p2].sign*30 + planetData[a.p2].deg;
+        const ang1 = eclToAngle(lon1, ascDeg);
+        const ang2 = eclToAngle(lon2, ascDeg);
+        const p1 = polarToXY(cx, cy, R.asp, ang1);
+        const p2 = polarToXY(cx, cy, R.asp, ang2);
+        const col = ASP_LINE_COLORS[a.type] || '#aaa';
+        const opacity = Math.max(0.15, 0.7 - a.orb*0.07);
+        const isMajor = a.orb < 2;
+        svg += `<line x1="${p1.x.toFixed(1)}" y1="${p1.y.toFixed(1)}" 
+          x2="${p2.x.toFixed(1)}" y2="${p2.y.toFixed(1)}" 
+          stroke="${col}" stroke-width="${isMajor?1.5:0.8}" opacity="${opacity.toFixed(2)}"/>`;
+      });
+  }
+
+  // Planet positions — detect collisions and offset
+  const planetAngles = PLANETS_DEF.map((p, i) => {
+    const lon = planetData[i].sign*30 + planetData[i].deg;
+    return { idx:i, lon, angle: eclToAngle(lon, ascDeg) };
+  });
+
+  // Simple collision avoidance: sort by angle, push apart if < 8° apart
+  const sortedPlanets = [...planetAngles].sort((a,b) => a.angle - b.angle);
+  const minGap = degToRad(7);
+  for (let iter = 0; iter < 3; iter++) {
+    for (let i = 0; i < sortedPlanets.length; i++) {
+      const next = sortedPlanets[(i+1) % sortedPlanets.length];
+      let diff = next.angle - sortedPlanets[i].angle;
+      if (diff < 0) diff += Math.PI*2;
+      if (diff < minGap) {
+        sortedPlanets[i].angle -= minGap/2 - diff/2;
+        next.angle += minGap/2 - diff/2;
+      }
+    }
+  }
+
+  // Draw planets
+  sortedPlanets.forEach(pd => {
+    const p = PLANETS_DEF[pd.idx];
+    const pdata = planetData[pd.idx];
+    const pos = polarToXY(cx, cy, R.planet, pd.angle);
+    
+    // Tick line from house ring to planet
+    const tickOuter = polarToXY(cx, cy, R.houseInner - 2, eclToAngle(pd.lon, ascDeg));
+    const tickInner = polarToXY(cx, cy, R.houseInner - 12, eclToAngle(pd.lon, ascDeg));
+    svg += `<line x1="${tickOuter.x.toFixed(1)}" y1="${tickOuter.y.toFixed(1)}" 
+      x2="${tickInner.x.toFixed(1)}" y2="${tickInner.y.toFixed(1)}" 
+      stroke="#B0C4D8" stroke-width="0.5"/>`;
+
+    // Planet circle background
+    svg += `<circle cx="${pos.x.toFixed(1)}" cy="${pos.y.toFixed(1)}" r="11" 
+      fill="white" stroke="#C8D8E8" stroke-width="1"/>`;
+
+    // Planet symbol
+    svg += `<text x="${pos.x.toFixed(1)}" y="${pos.y.toFixed(1)}" 
+      text-anchor="middle" dominant-baseline="central"
+      font-size="${expand?19:13}" fill="#1A3A5A">${p.sym}</text>`;
+
+    // Retrograde marker
+    if (pdata.retro) {
+      svg += `<text x="${(pos.x+8).toFixed(1)}" y="${(pos.y-8).toFixed(1)}" 
+        font-size="8" fill="#E05555">℞</text>`;
+    }
+
+    // Planet name + degree below symbol
+    if (showNames) {
+      const namePos = polarToXY(cx, cy, R.planet - 22, pd.angle);
+      const deg = pdata.deg.toFixed(0);
+      svg += `<text x="${namePos.x.toFixed(1)}" y="${namePos.y.toFixed(1)}" 
+        text-anchor="middle" dominant-baseline="central"
+        font-size="${expand?11:8}" fill="#4A7FAA">${deg}°</text>`;
+    }
+  });
+
+  // Center dot
+  svg += `<circle cx="${cx}" cy="${cy}" r="3" fill="#3A6A9A"/>`;
+
+  svg += '</svg>';
+  container.innerHTML = svg;
+}
+
+function computeDisplayCusps(ascDeg) {
+  // Use stored Placidus cusps from last ephemeris calculation if available
+  if (window._lastCusps) return window._lastCusps;
+  // Fallback: equal houses from ASC
+  const h = {};
+  for (let i = 1; i <= 12; i++) {
+    h[i] = (ascDeg + (i-1)*30) % 360;
+  }
+  return h;
+}
+
+function expandRadix() {
+  const name = document.getElementById('displayName').textContent || '';
+  document.getElementById('chartModalTitle').textContent = 'Radix-Horoskop · ' + name;
+  document.getElementById('chartModal').classList.add('open');
+
+  const wrap = document.querySelector('.chart-modal-inner .chart-wrap');
+  if (!wrap) return;
+  wrap.innerHTML = '<div id="_expandRadixTarget" style="width:100%;height:100%;"></div>';
+
+  // Save original container reference and swap temporarily
+  const origId = 'radixSvgContainer';
+  const orig = document.getElementById(origId);
+  const target = document.getElementById('_expandRadixTarget');
+
+  // Temporarily rename containers
+  orig.id = '_radixOrig';
+  target.id = origId;
+
+  // Draw large version
+  window._expandMode = true;
+  drawRadix();
+  window._expandMode = false;
+
+  // Style the SVG
+  const svg = target.querySelector('svg');
+  if (svg) {
+    svg.style.width = '100%';
+    svg.style.height = '100%';
+    svg.style.maxHeight = 'calc(95vh - 80px)';
+  }
+
+  // Restore original id (but keep content in modal)
+  target.id = '_expandRadixTarget';
+  orig.id = origId;
+}
+
+function exportRadixSVG() {
+  const svgEl = document.querySelector('#radixSvgContainer svg');
+  if (!svgEl) { alert('Bitte zuerst zeichnen.'); return; }
+  const blob = new Blob([svgEl.outerHTML], {type:'image/svg+xml'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  const name = document.getElementById('pName').value || 'Horoskop';
+  a.download = name.replace(/\s+/g,'_') + '_Radix.svg';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+</script>
+<script>
+// ══════════════════════════════════════════════════════════════════
+// PANEL RESIZER
+// ══════════════════════════════════════════════════════════════════
+(function() {
+  const STORAGE_KEY_WIDTH = 'horoskop_panel_width';
+  const MIN_WIDTH = 220;
+  const MAX_WIDTH = 600;
+
+  function initResizer() {
+    const resizer = document.getElementById('panelResizer');
+    const left    = document.querySelector('.left');
+    if (!resizer || !left) return;
+
+    // Restore saved width
+    const saved = localStorage.getItem(STORAGE_KEY_WIDTH);
+    if (saved) left.style.width = saved + 'px';
+
+    let startX, startW;
+
+    resizer.addEventListener('mousedown', e => {
+      startX = e.clientX;
+      startW = left.offsetWidth;
+      resizer.classList.add('dragging');
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      function onMove(e) {
+        const w = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startW + e.clientX - startX));
+        left.style.width = w + 'px';
+      }
+      function onUp() {
+        resizer.classList.remove('dragging');
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        localStorage.setItem(STORAGE_KEY_WIDTH, left.offsetWidth);
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+      }
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+      e.preventDefault();
+    });
+  }
+
+  // Init after DOM ready
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initResizer);
+  } else {
+    initResizer();
+  }
+})();
+</script>
+<script>
+
+// ══════════════════════════════════════════════════════════════════
+// TRANSIT OVERLAY IN RADIX WHEEL
+// ══════════════════════════════════════════════════════════════════
+
+function drawRadixWithTransits() {
+  const showTransits = document.getElementById('chkTransitOverlay')?.checked;
+  const showList     = document.getElementById('chkTransitList')?.checked;
+  const listEl       = document.getElementById('radixTransitList');
+  if (listEl) listEl.style.display = showList ? 'block' : 'none';
+
+  const info = document.getElementById('transitDateInfo');
+  if (info) {
+    if (showTransits && transitData.length) {
+      const tDate = document.getElementById('tDate')?.value || '';
+      info.textContent = tDate ? `Transite: ${tDate}` : 'Bitte zuerst Transite berechnen';
+    } else { info.textContent = ''; }
+  }
+  drawRadix();
+  if (showList) renderRadixTransitList();
+}
+
+function renderRadixTransitList() {
+  const el = document.getElementById('radixTransitListContent');
+  if (!el) return;
+  if (!transitAspects.length) {
+    el.innerHTML = '<span style="color:#888;">Bitte zuerst Transite berechnen.</span>';
+    return;
+  }
+  el.innerHTML = '';
+  const SIGNS = ['Widder','Stier','Zwillinge','Krebs','Löwe','Jungfrau','Waage','Skorpion','Schütze','Steinbock','Wassermann','Fische'];
+  const grouped = {};
+  transitAspects.forEach(a => { if (!grouped[a.tPlanet]) grouped[a.tPlanet]=[]; grouped[a.tPlanet].push(a); });
+  Object.entries(grouped).forEach(([ti, aspects]) => {
+    const tP = PLANETS_DEF[+ti]; const tPos = transitData[+ti]; if (!tPos) return;
+    const hdr = document.createElement('div');
+    hdr.style.cssText='font-size:11px;font-weight:500;color:#3A6A9A;padding:5px 0 2px;border-top:0.5px solid #D0E0F0;margin-top:3px;';
+    hdr.textContent=`${tP.sym} ${tP.name} in ${SIGNS[tPos.sign]} ${tPos.deg.toFixed(1)}°${tPos.retro?' ℞':''}`;
+    el.appendChild(hdr);
+    aspects.slice(0,5).forEach(a => {
+      const rP=PLANETS_DEF[a.rPlanet]; const asp=ASP_DEFS[a.type]; const col=ASP_LINE_COLORS[a.type]||'#888';
+      const row=document.createElement('div'); row.className='transit-row';
+      row.innerHTML=`<span class="tr-planets" style="font-size:11px;">→ ${rP.sym} ${rP.name}</span>
+        <span class="tr-asp" style="color:${col};font-size:11px;">${asp.name}</span>
+        <div class="tr-bar-bg"><div class="tr-bar" style="width:${a.strength}%;background:${col}"></div></div>
+        <span class="tr-orb" style="font-size:11px;">${a.orb.toFixed(1)}°</span>
+        ${a.exact?'<span class="tr-exact" style="font-size:10px;color:#4AB87A;">exakt</span>':''}`;
+      el.appendChild(row);
+    });
+  });
+}
+
+// Patch drawRadix to add transit outer ring
+const _origDrawRadix = drawRadix;
+drawRadix = function() {
+  _origDrawRadix();
+
+  const showTransits   = document.getElementById('chkTransitOverlay')?.checked;
+  const showTransitAsp = document.getElementById('chkTransitAsp')?.checked;
+  const showNatalAsp   = document.getElementById('chkNatalAsp')?.checked;
+
+  const container = document.getElementById('radixSvgContainer');
+  if (!container) return;
+  const svg = container.querySelector('svg');
+  if (!svg) return;
+
+  // Read actual dimensions from the SVG that was just drawn
+  const expand = window._expandMode;
+  const scale = expand ? 1.4 : 1.0;
+  const W = expand ? 1016 : 720;
+  const cx = W/2, cy = W/2;
+  const ascDeg = window._lastCusps ? window._lastCusps[1] : 22.73;
+
+  // --- NATAL ASPECT VISIBILITY ---
+  // The natal aspects are drawn inside _origDrawRadix
+  // Control visibility via opacity on existing aspect lines
+  // We patch: if natal unchecked, hide asp lines by adding a transparent overlay
+  // Actually simpler: re-draw them conditionally — but they're inside _origDrawRadix
+  // Best approach: use a CSS class. For now toggle opacity on all inner lines
+  // This is handled by the showAsp param in drawRadix via chkAspLines
+  // We'll map chkNatalAsp → chkAspLines value
+  // Already handled since drawRadix reads chkAspLines directly
+  // → We'll sync chkNatalAsp to chkAspLines
+
+  let extra = '';
+
+  if (showTransits && transitData.length) {
+    const R_outer      = Math.round(290 * scale);
+    const R_ring_inner = R_outer + 3;
+    const R_ring_outer = R_outer + Math.round(26 * scale);
+    const R_ring       = R_ring_inner;
+    const R_planet     = R_outer + Math.round(14 * scale);
+
+    // Transit band (two circles)
+    extra += `<circle cx="${cx}" cy="${cy}" r="${R_ring_inner}" fill="none" stroke="#C03030" stroke-width="0.8" stroke-dasharray="3,2" opacity="0.4"/>`;
+    extra += `<circle cx="${cx}" cy="${cy}" r="${R_ring_outer}" fill="none" stroke="#C03030" stroke-width="0.8" stroke-dasharray="3,2" opacity="0.4"/>`;
+    // Light fill for transit band
+    extra += `<circle cx="${cx}" cy="${cy}" r="${R_ring_outer}" fill="rgba(220,80,80,0.03)" stroke="none"/>`;
+
+    // Collision avoidance — push overlapping planets further out
+    const tAngles = transitData.map((tP, i) => ({
+      idx:i, lon: tP.sign*30+tP.deg,
+      angle: eclToAngle(tP.sign*30+tP.deg, ascDeg),
+      r: R_planet  // each planet starts at base radius
+    }));
+
+    const sorted = [...tAngles].sort((a,b) => a.angle - b.angle);
+    const minGap = degToRad(7);
+
+    // Multi-pass collision resolution — push outward
+    for (let iter = 0; iter < 2; iter++) {
+      for (let i = 0; i < sorted.length; i++) {
+        const next = sorted[(i+1) % sorted.length];
+        let diff = next.angle - sorted[i].angle;
+        if (diff < 0) diff += Math.PI*2;
+        if (diff < minGap) {
+          // Push the one that's further out even further
+          if (sorted[i].r >= next.r) {
+            sorted[i].r += Math.round(10 * scale);
+          } else {
+            next.r += Math.round(10 * scale);
+          }
+          // Also slightly adjust angle
+          sorted[i].angle -= (minGap - diff) * 0.3;
+          next.angle      += (minGap - diff) * 0.3;
+        }
+      }
+    }
+
+    // Draw transit planets
+    sorted.forEach(pd => {
+      const p    = PLANETS_DEF[pd.idx];
+      const tPos = transitData[pd.idx];
+      const pos  = polarToXY(cx, cy, pd.r, pd.angle);
+      const symR = Math.round(9 * scale);
+
+      // Tick from ring to actual ecliptic position
+      const origAngle = eclToAngle(pd.lon, ascDeg);
+      const tickO = polarToXY(cx, cy, R_ring,    origAngle);
+      const tickI = polarToXY(cx, cy, R_ring+8,  origAngle);
+      extra += `<line x1="${tickO.x.toFixed(1)}" y1="${tickO.y.toFixed(1)}" x2="${tickI.x.toFixed(1)}" y2="${tickI.y.toFixed(1)}" stroke="#C03030" stroke-width="0.7" opacity="0.5"/>`;
+
+      // Line from tick to displaced planet symbol
+      if (Math.abs(pd.angle - origAngle) > 0.02 || pd.r > R_planet) {
+        const lineStart = polarToXY(cx, cy, R_ring+10, origAngle);
+        extra += `<line x1="${lineStart.x.toFixed(1)}" y1="${lineStart.y.toFixed(1)}" x2="${pos.x.toFixed(1)}" y2="${pos.y.toFixed(1)}" stroke="#C03030" stroke-width="0.5" stroke-dasharray="2,2" opacity="0.4"/>`;
+      }
+
+      // Planet circle + symbol
+      extra += `<circle cx="${pos.x.toFixed(1)}" cy="${pos.y.toFixed(1)}" r="${symR}" fill="#FFF5F5" stroke="#C03030" stroke-width="1" opacity="0.95"/>`;
+      extra += `<text x="${pos.x.toFixed(1)}" y="${pos.y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="${Math.round(11*scale)}" fill="#C03030">${p.sym}</text>`;
+      if (tPos.retro) {
+        extra += `<text x="${(pos.x+symR).toFixed(1)}" y="${(pos.y-symR).toFixed(1)}" font-size="${Math.round(7*scale)}" fill="#E05555">℞</text>`;
+      }
+
+      // Transit↔Radix aspect lines
+      if (showTransitAsp) {
+        transitAspects
+          .filter(a => a.tPlanet === pd.idx && a.orb < 6)
+          .forEach(a => {
+            const rLon   = planetData[a.rPlanet].sign*30 + planetData[a.rPlanet].deg;
+            const rAngle = eclToAngle(rLon, ascDeg);
+            const rPos   = polarToXY(cx, cy, Math.round(82*scale), rAngle);
+            const tPos2  = polarToXY(cx, cy, Math.round(75*scale), pd.angle);
+            const col    = ASP_LINE_COLORS[a.type] || '#aaa';
+            const op     = Math.max(0.1, 0.55 - a.orb*0.07);
+            const tight  = a.orb < 1.5;
+            extra += `<line x1="${tPos2.x.toFixed(1)}" y1="${tPos2.y.toFixed(1)}" x2="${rPos.x.toFixed(1)}" y2="${rPos.y.toFixed(1)}" stroke="${col}" stroke-width="${tight?1.8:0.8}" opacity="${op.toFixed(2)}" stroke-dasharray="3,2"/>`;
+          });
+      }
+    });
+
+    svg.innerHTML += extra;
+  }
+};
+
+// Checkboxes use inline onchange handlers
+</script>
+
+<script>
+function printRadix() {
+  // Find SVG — works whether transit overlay is on or off
+  drawRadixWithTransits();
+  const container = document.getElementById('radixSvgContainer');
+  if (!container || !container.querySelector('svg')) {
+    showNotif('Horoskop konnte nicht gezeichnet werden.');
+    return;
+  }
+  const name = (document.getElementById('pName').value || 'Horoskop').trim();
+  const meta = document.getElementById('displayMeta').textContent || '';
+  const svgEl = container.querySelector('svg');
+  const svgHTML = svgEl ? svgEl.outerHTML : container.innerHTML;
+
+  // Build standalone print page
+  const page = [
+    '<!DOCTYPE html><html><head><meta charset="UTF-8">',
+    '<title>' + name + ' Radix</title>',
+    '<style>',
+    'html,body{margin:0;padding:0;}',
+    'body{font-family:sans-serif;padding:8mm;}',
+    'h2{font-size:13pt;color:#1A3A5A;margin:0 0 2mm;}',
+    'p{font-size:9pt;color:#666;margin:0 0 4mm;}',
+    '#chart{width:190mm;max-width:100%;margin:0 auto;display:block;}',
+    '#chart svg{width:100%!important;height:auto!important;}',
+    '@media print{@page{size:A4 portrait;margin:8mm;}}',
+    '</style></head><body>',
+    '<h2>' + name + ' — Radix-Horoskop</h2>',
+    '<p>' + meta + '</p>',
+    '<div id="chart">' + svgHTML + '</div>',
+    '<script>window.onload=function(){window.print();<\/script>',
+    '<\/body><\/html>'
+  ].join('');
+
+  const w = window.open('', '_blank', 'width=900,height=1100');
+  if (!w) {
+    showNotif('Popup blockiert — bitte Popup-Blocker deaktivieren.');
+    return;
+  }
+  w.document.open();
+  w.document.write(page);
+  w.document.close();
+  setTimeout(function(){ w.focus(); w.print(); }, 800);
+}
+
+function printCurrentView() {
+  const activeTab = document.querySelector('.tab.active');
+  const tabName = activeTab ? activeTab.textContent.trim().toLowerCase() : '';
+  if (tabName === 'horoskop') {
+    printRadix();
+  } else if (tabName === 'transite') {
+    printTransits();
+  } else {
+    window.print();
+  }
+}
+
+</script>
+
+</body>
+</html>
